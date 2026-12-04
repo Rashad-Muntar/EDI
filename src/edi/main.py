@@ -3,6 +3,9 @@ from fastapi import FastAPI, HTTPException
 from edi.infrastructure.database.health import (
     check_database_connection,
 )
+from edi.modules.organization.api.routes.organization_routes import (
+    router as organization_router,
+)
 
 app = FastAPI(
     title="Enterprise Document Intelligence",
@@ -26,3 +29,5 @@ def database_health():
         "status": "healthy",
         "database": "connected",
     }
+
+app.include_router(organization_router, prefix="/api/v1")
