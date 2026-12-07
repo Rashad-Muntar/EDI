@@ -31,3 +31,14 @@ class OrganizationRepository(ABC):
     def delete(self, organization_id: UUID) -> None:
         """Delete an organization by its ID."""
         raise NotImplementedError
+
+
+    @abstractmethod
+    def list_all(self, offset: int, limit: int) -> list[Organization]:
+        """Retrieve a page of organizations."""
+        raise NotImplementedError
+
+    @abstractmethod
+    def count(self) -> int:
+        """Return the total number of organizations."""
+        raise NotImplementedError
