@@ -16,6 +16,12 @@ class DocumentModel(Base):
         default=uuid4,
     )
 
+    sha256: Mapped[str] = mapped_column(
+        String(64),
+        nullable=False,
+        unique=True,
+    )
+
     filename: Mapped[str] = mapped_column(
         String(255),
         nullable=False,

@@ -1,4 +1,5 @@
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from edi.modules.ingestion.infrastructure.persistence.models import (
@@ -16,19 +17,22 @@ class DocumentRepository:
     def __init__(self, session: Session):
         self.session = session
 
+    def get_by_sha256(self, sha256: str) -> DocumentModel | None:
+        statement = select(DocumentModel).where(
+            DocumentModel.sha256 == sha256
+        )
+
+        return self.session.scalar(statement)
+
     def save_document_with_chunks(
         self,
         filename: str,
         file_type: str,
         page_count: int,
+        sha256: str,
         chunks: list[DocumentChunk],
         embeddings: list[list[float]],
     ) -> DocumentModel:
-        """
-        Persist a document and its chunks with their embeddings.
-
-        The caller controls the database transaction.
-        """
 
         if not chunks:
             raise ValueError("Cannot save a document without chunks.")
@@ -49,6 +53,7 @@ class DocumentRepository:
             filename=filename,
             file_type=file_type,
             page_count=page_count,
+            sha256=sha256,
         )
 
         self.session.add(document)

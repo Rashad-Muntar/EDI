@@ -1,4 +1,5 @@
 
+import hashlib
 from pathlib import Path
 
 from sqlalchemy.orm import Session
@@ -35,10 +36,17 @@ class DocumentIngestionService:
             embedding_provider or SentenceTransformerProvider()
         )
 
+    @staticmethod
+    def calculate_sha256(file_path: Path) -> str:
+        sha256 = hashlib.sha256()
+
+        with file_path.open("rb") as file:
+            for chunk in iter(lambda: file.read(1024 * 1024), b""):
+                sha256.update(chunk)
+
+        return sha256.hexdigest().upper()
+
     def ingest_pdf(self, file_path: Path) -> DocumentModel:
-        """
-        Extract, clean, chunk, embed and persist a PDF document.
-        """
 
         if not file_path.exists():
             raise FileNotFoundError(
@@ -55,13 +63,25 @@ class DocumentIngestionService:
                 "Only PDF documents are currently supported."
             )
 
-        # 1. Extract text from the PDF.
+        # 1. Identify the document by its content.
+        sha256 = self.calculate_sha256(file_path)
+
+        # 2. Check whether it has already been ingested.
+        existing_document = self.repository.get_by_sha256(sha256)
+
+        if existing_document:
+            print(
+                f"Document already ingested: {existing_document.filename}"
+            )
+            return existing_document
+
+        # 3. Extract text.
         extracted_document = extract_pdf(file_path)
 
-        # 2. Clean extracted text.
+        # 4. Clean extracted text.
         cleaned_document = clean_document(extracted_document)
 
-        # 3. Split the document into chunks.
+        # 5. Generate chunks.
         chunks = self.chunker.chunk_document(cleaned_document)
 
         if not chunks:
@@ -69,16 +89,17 @@ class DocumentIngestionService:
                 "No usable text chunks were generated from the document."
             )
 
-        # 4. Generate embeddings for all chunks.
+        # 6. Generate embeddings.
         embeddings = self.embedding_provider.embed_texts(
             [chunk.content for chunk in chunks]
         )
 
-        # 5. Persist the document, chunks and embeddings.
+        # 7. Persist the document and chunks.
         document = self.repository.save_document_with_chunks(
             filename=file_path.name,
             file_type="pdf",
             page_count=cleaned_document.page_count,
+            sha256=sha256,
             chunks=chunks,
             embeddings=embeddings,
         )
