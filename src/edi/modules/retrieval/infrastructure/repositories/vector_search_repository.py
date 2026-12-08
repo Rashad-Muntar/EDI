@@ -1,15 +1,17 @@
 
-from sqlalchemy import select
+from sqlalchemy import select, tuple_
 from sqlalchemy.orm import Session
-
+from uuid import UUID
 from edi.modules.ingestion.infrastructure.persistence.models import (
     DocumentChunkModel,
     DocumentModel,
 )
+from edi.modules.retrieval.domain.entities.retrieved_chunk import (
+    RetrievedChunk,
+)
 
 
 class VectorSearchRepository:
-
     def __init__(self, session: Session):
         self.session = session
 
@@ -17,7 +19,7 @@ class VectorSearchRepository:
         self,
         query_embedding: list[float],
         limit: int = 5,
-    ) -> list[dict]:
+    ) -> list[RetrievedChunk]:
 
         if len(query_embedding) != 384:
             raise ValueError(
@@ -25,7 +27,9 @@ class VectorSearchRepository:
             )
 
         if limit < 1:
-            raise ValueError("Limit must be greater than zero.")
+            raise ValueError(
+                "Limit must be greater than zero."
+            )
 
         distance = DocumentChunkModel.embedding.cosine_distance(
             query_embedding
@@ -44,66 +48,65 @@ class VectorSearchRepository:
             )
             .join(
                 DocumentModel,
-                DocumentChunkModel.document_id == DocumentModel.id,
+                DocumentChunkModel.document_id
+                == DocumentModel.id,
             )
             .order_by(distance)
             .limit(limit)
         )
 
-        results = self.session.execute(statement).mappings().all()
+        results = self.session.execute(
+            statement
+        ).mappings().all()
 
         return [
-            {
-                **dict(result),
-                "similarity": 1 - result["distance"],
-            }
-            for result in results
+            RetrievedChunk(
+                id=result["id"],
+                document_id=result["document_id"],
+                filename=result["filename"],
+                chunk_index=result["chunk_index"],
+                page_number=result["page_number"],
+                content=result["content"],
+                token_count=result["token_count"],
+                similarity=1 - result["distance"],
+                semantic_rank=rank,
+                is_match=True,
+            )
+            for rank, result in enumerate(results, start=1)
         ]
 
     def expand_with_neighbors(
         self,
-        results: list[dict],
+        results: list[RetrievedChunk],
         window: int = 1,
-    ) -> list[dict]:
+    ) -> list[RetrievedChunk]:
+
         if not results:
             return []
 
         if window < 0:
-            raise ValueError("Window cannot be negative.")
+            raise ValueError(
+                "Window cannot be negative."
+            )
 
-        # Expand only the strongest three semantic matches.
         matches = results[:3]
 
-        ranges: dict = {}
+        chunk_ranges: dict[UUID, set[int]] = {}
 
-        for result in matches:
-            document_id = result["document_id"]
-            chunk_index = result["chunk_index"]
-
-            if document_id not in ranges:
-                ranges[document_id] = set()
-
-            ranges[document_id].update(
+        for match in matches:
+            chunk_ranges.setdefault(
+                match.document_id, set()
+            ).update(
                 range(
-                    max(0, chunk_index - window),
-                    chunk_index + window + 1,
+                    max(0, match.chunk_index - window),
+                    match.chunk_index + window + 1,
                 )
             )
 
-        # Retrieve all matching and neighboring chunks.
-        from edi.modules.ingestion.infrastructure.persistence.models import (
-            DocumentChunkModel,
-            DocumentModel,
-        )
-
-        from sqlalchemy import select, tuple_
-
-        conditions = [
-            (
-                DocumentChunkModel.document_id == document_id,
-                DocumentChunkModel.chunk_index.in_(chunk_indices),
-            )
-            for document_id, chunk_indices in ranges.items()
+        chunk_pairs = [
+            (document_id, chunk_index)
+            for document_id, indices in chunk_ranges.items()
+            for chunk_index in indices
         ]
 
         statement = (
@@ -118,19 +121,14 @@ class VectorSearchRepository:
             )
             .join(
                 DocumentModel,
-                DocumentChunkModel.document_id == DocumentModel.id,
+                DocumentChunkModel.document_id
+                == DocumentModel.id,
             )
             .where(
                 tuple_(
                     DocumentChunkModel.document_id,
                     DocumentChunkModel.chunk_index,
-                ).in_(
-                    [
-                        (document_id, index)
-                        for document_id, indices in ranges.items()
-                        for index in indices
-                    ]
-                )
+                ).in_(chunk_pairs)
             )
             .order_by(
                 DocumentChunkModel.document_id,
@@ -138,22 +136,34 @@ class VectorSearchRepository:
             )
         )
 
-        expanded = self.session.execute(statement).mappings().all()
+        expanded = self.session.execute(
+            statement
+        ).mappings().all()
 
-        matched_ids = {result["id"] for result in matches}
+        match_lookup = {
+            match.id: match for match in matches
+        }
 
         return [
-            {
-                **dict(chunk),
-                "is_match": chunk["id"] in matched_ids,
-                "similarity": next(
-                    (
-                        match["similarity"]
-                        for match in matches
-                        if match["id"] == chunk["id"]
-                    ),
-                    None,
+            RetrievedChunk(
+                id=chunk["id"],
+                document_id=chunk["document_id"],
+                filename=chunk["filename"],
+                chunk_index=chunk["chunk_index"],
+                page_number=chunk["page_number"],
+                content=chunk["content"],
+                token_count=chunk["token_count"],
+                similarity=(
+                    match_lookup[chunk["id"]].similarity
+                    if chunk["id"] in match_lookup
+                    else None
                 ),
-            }
+                semantic_rank=(
+                    match_lookup[chunk["id"]].semantic_rank
+                    if chunk["id"] in match_lookup
+                    else None
+                ),
+                is_match=chunk["id"] in match_lookup,
+            )
             for chunk in expanded
         ]
