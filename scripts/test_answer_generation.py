@@ -45,24 +45,35 @@ def main():
             llm_provider=llm_provider,
         )
 
-        answer = answer_service.generate_answer(
+        result = answer_service.generate_answer(
             question=question,
             context=assembled_context.content,
+            sources=assembled_context.sources,
         )
 
         print("\nQUESTION:")
         print(question)
 
         print("\nGENERATED ANSWER:")
-        print(answer)
+        print(result.answer)
 
-        print("\nRETRIEVED SOURCES:")
+        print("\nAPPLICATION-CONTROLLED SOURCES:")
 
-        for source in assembled_context.sources:
+        for source in result.sources:
             print(
-                f"Page {source['page_number']} | "
-                f"Chunk {source['chunk_index']} | "
-                f"{source['filename']}"
+                f"Page {source.page_number} | "
+                f"Chunk {source.chunk_index} | "
+                f"{source.filename}"
+            )
+
+            
+        print("\nPAGE-LEVEL CITATIONS:")
+
+        for citation in result.citations:
+            print(
+                f"{citation.filename} | "
+                f"Page {citation.page_number} | "
+                f"Chunks {citation.chunk_indices}"
             )
 
 

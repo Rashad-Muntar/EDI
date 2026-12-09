@@ -4,12 +4,15 @@ from dataclasses import dataclass
 from edi.modules.retrieval.domain.entities.retrieved_chunk import (
     RetrievedChunk,
 )
+from edi.modules.retrieval.domain.entities.source_reference import (
+    SourceReference,
+)
 
 
 @dataclass(frozen=True)
 class AssembledContext:
     content: str
-    sources: list[dict]
+    sources: list[SourceReference]
     chunk_count: int
     total_tokens: int
 
@@ -60,15 +63,17 @@ class ContextAssemblyService:
     """.strip()
             )
 
-            sources.append({
-                "document_id": str(chunk.document_id),
-                "filename": chunk.filename,
-                "page_number": chunk.page_number,
-                "chunk_index": chunk.chunk_index,
-                "semantic_rank": chunk.semantic_rank,
-                "similarity": chunk.similarity,
-                "is_match": chunk.is_match,
-            })
+            sources.append(
+                 SourceReference(
+                    document_id=chunk.document_id,
+                    filename=chunk.filename,
+                    page_number=chunk.page_number,
+                    chunk_index=chunk.chunk_index,
+                    semantic_rank=chunk.semantic_rank,
+                    similarity=chunk.similarity,
+                    is_match=chunk.is_match,
+                )
+                )
 
         return AssembledContext(
             content="\n\n---\n\n".join(context_parts),
