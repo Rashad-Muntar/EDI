@@ -1,5 +1,6 @@
-
+import importlib
 from logging.config import fileConfig
+import pkgutil
 
 from alembic import context
 from sqlalchemy import engine_from_config, pool
@@ -7,10 +8,19 @@ from sqlalchemy import engine_from_config, pool
 from edi.core.config import settings
 from edi.infrastructure.database.base import Base
 
+import edi.modules
+
 config = context.config
+
+
 
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
+
+for _, module_name, is_pkg in pkgutil.iter_modules(edi.modules.__path__):
+    if is_pkg:
+        importlib.import_module(f"edi.modules.{module_name}.module")
+
 
 # Alembic uses this metadata to detect model changes.
 target_metadata = Base.metadata
