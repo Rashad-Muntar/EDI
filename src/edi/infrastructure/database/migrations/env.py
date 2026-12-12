@@ -7,7 +7,10 @@ from sqlalchemy import engine_from_config, pool
 
 from edi.core.config import settings
 from edi.infrastructure.database.base import Base
-
+from edi.modules.ingestion.infrastructure.persistence.models import (
+    DocumentModel,
+    DocumentChunkModel,
+)
 import edi.modules
 
 config = context.config
