@@ -33,3 +33,5 @@ class GetOrganizationByIdUseCase:
             created_at=organization.created_at,
             updated_at=organization.updated_at,
         )
+
+

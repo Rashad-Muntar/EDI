@@ -12,3 +12,5 @@ class SourceReference:
     semantic_rank: int | None = None
     similarity: float | None = None
     is_match: bool = False
+
+

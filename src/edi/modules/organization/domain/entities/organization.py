@@ -34,3 +34,5 @@ class Organization:
 
         self.name = new_name.strip()
         self.updated_at = datetime.now(timezone.utc)
+
+

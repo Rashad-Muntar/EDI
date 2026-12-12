@@ -41,3 +41,5 @@ class SentenceTransformerProvider:
         )
 
         return embeddings.tolist()
+
+

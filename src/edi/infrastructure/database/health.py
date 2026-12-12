@@ -12,3 +12,4 @@ def check_database_connection() -> bool:
 
     except Exception:
         return False
+

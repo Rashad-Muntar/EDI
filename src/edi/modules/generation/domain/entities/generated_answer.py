@@ -5,7 +5,7 @@ from edi.modules.retrieval.domain.entities.source_reference import (
     SourceReference,
 )
 
-from edi.modules.generation.domain.entities.answer_citation import (
+from edi.modules.knowledge.domain.entities.answer_citation import (
     AnswerCitation,
 )
 
@@ -15,3 +15,5 @@ class GeneratedAnswer:
     answer: str
     citations: list[AnswerCitation]
     sources: list[SourceReference]
+
+

@@ -1,7 +1,7 @@
 
 import httpx
 
-from edi.modules.generation.domain.interfaces.llm_provider import (
+from edi.modules.knowledge.domain.interfaces.llm_provider import (
     LLMProvider,
 )
 
@@ -60,3 +60,5 @@ class OllamaProvider(LLMProvider):
             )
 
         return generated_text.strip()
+
+

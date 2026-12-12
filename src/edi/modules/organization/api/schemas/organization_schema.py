@@ -22,3 +22,5 @@ class OrganizationResponseSchema(BaseModel):
     slug: str
     created_at: datetime
     updated_at: datetime
+
+

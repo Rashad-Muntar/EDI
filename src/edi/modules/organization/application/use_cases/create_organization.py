@@ -46,3 +46,5 @@ class CreateOrganizationUseCase:
             created_at=saved_organization.created_at,
             updated_at=saved_organization.updated_at,
         )
+
+

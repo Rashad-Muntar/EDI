@@ -48,3 +48,4 @@ class DocumentModel(Base):
         back_populates="document",
         cascade="all, delete-orphan",
     )
+

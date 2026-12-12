@@ -12,3 +12,5 @@ class LLMProvider(ABC):
     ) -> str:
         """Generate a response from a language model."""
         pass
+
+

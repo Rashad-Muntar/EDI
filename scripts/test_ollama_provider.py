@@ -1,5 +1,5 @@
 
-from edi.modules.generation.infrastructure.providers.ollama_provider import (
+from edi.modules.knowledge.infrastructure.providers.ollama_provider import (
     OllamaProvider,
 )
 

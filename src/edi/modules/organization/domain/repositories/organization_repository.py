@@ -42,3 +42,5 @@ class OrganizationRepository(ABC):
     def count(self) -> int:
         """Return the total number of organizations."""
         raise NotImplementedError
+
+

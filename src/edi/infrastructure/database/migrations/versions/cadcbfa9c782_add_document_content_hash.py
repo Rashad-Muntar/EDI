@@ -59,3 +59,5 @@ def downgrade() -> None:
     )
 
     op.drop_column("documents", "sha256")
+
+

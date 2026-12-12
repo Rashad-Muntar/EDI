@@ -7,14 +7,14 @@ from edi.modules.organization.api.routes.organization_routes import (
     router as organization_router,
 )
 
+from edi.modules.knowledge.api.routes.question_routes import (
+    router as question_router,
+)
+
 app = FastAPI(
     title="Enterprise Document Intelligence",
 )
 
-# from edi.core.config import settings
-
-# print("Password loaded:", bool(settings.DB_PASSWORD))
-# print("Password length:", len(settings.DB_PASSWORD))
 
 
 @app.get("/health/database")
@@ -31,3 +31,4 @@ def database_health():
     }
 
 app.include_router(organization_router, prefix="/api/v1")
+app.include_router(question_router, prefix="/api/v1")

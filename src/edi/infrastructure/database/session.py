@@ -24,3 +24,4 @@ SessionLocal = sessionmaker(
 def get_db_session() -> Generator[Session, None, None]:
     with SessionLocal.begin() as session:
         yield session
+

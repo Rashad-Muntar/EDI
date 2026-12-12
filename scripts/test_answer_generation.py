@@ -1,8 +1,8 @@
 
-from edi.modules.generation.infrastructure.providers.ollama_provider import (
+from edi.modules.knowledge.infrastructure.providers.ollama_provider import (
     OllamaProvider,
 )
-from edi.modules.generation.application.services.answer_generation_service import (
+from edi.modules.knowledge.application.services.answer_generation_service import (
     AnswerGenerationService,
 )
 from edi.modules.retrieval.application.services.semantic_search_service import (

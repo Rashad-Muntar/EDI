@@ -17,3 +17,5 @@ class RetrievedChunk:
     similarity: float | None = None
     semantic_rank: int | None = None
     is_match: bool = False
+
+

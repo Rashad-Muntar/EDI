@@ -74,3 +74,4 @@ class DocumentChunkModel(Base):
         "DocumentModel",
         back_populates="chunks",
     )
+

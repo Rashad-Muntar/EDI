@@ -55,3 +55,5 @@ def clean_document(document: ExtractedDocument) -> ExtractedDocument:
     ]
 
     return replace(document, pages=cleaned_pages)
+
+

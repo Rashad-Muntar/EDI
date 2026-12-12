@@ -38,3 +38,5 @@ def get_organization_by_id_use_case(
     ],
 ) -> GetOrganizationByIdUseCase:
     return GetOrganizationByIdUseCase(repository)
+
+

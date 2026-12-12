@@ -74,3 +74,5 @@ def extract_pdf(file_path: Path) -> ExtractedDocument:
         raise PDFExtractionError(
             f"Failed to extract PDF: {error}"
         ) from error
+
+

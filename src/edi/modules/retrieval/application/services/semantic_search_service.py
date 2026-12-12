@@ -36,3 +36,4 @@ class SemanticSearchService:
             results=results,
             window=1,
         )
+
