@@ -1,0 +1,47 @@
+[
+  {
+    "id": "motor-001",
+    "question": "If I accidentally crash my car, will my insurance cover the repairs?",
+    "expected_facts": [
+      "The policy covers accidental collision damage, subject to its terms.",
+      "The insurer may choose to repair, reinstate, replace the vehicle, or pay.",
+      "The maximum payment is limited by market value at the time of loss or the sum insured, whichever is lower.",
+      "If repair costs exceed the sum insured, the claim is treated as a total loss.",
+      "Applicable policy exclusions may affect coverage."
+    ],
+    "relevant_pages": [2, 3],
+    "category": "coverage",
+    "expected_chunk_ids": [
+      "dbb0417c-4e7a-4846-86c0-cf0e9f29309a",
+      "cc6128b4-44d1-48f3-93ce-d16da3ccb0d3",
+      "8684b92b-8010-4310-8b39-394587bfc74d"
+    ]
+  },
+  {
+    "id": "motor-002",
+    "question": "Will my insurance cover an accident if I was driving without a licence?",
+    "expected_facts": [
+      "The policy contains conditions or exclusions concerning valid driving licences.",
+      "Coverage may be affected if the driver does not meet the policy's licence requirements."
+    ],
+    "relevant_pages": [],
+    "category": "exclusions",
+    "expected_chunk_ids": ["75890b64-7559-47f9-a2a3-c2512c707e52"]
+  },
+  {
+    "id": "motor-003",
+    "question": "What should I do before repairing my damaged vehicle?",
+    "expected_facts": [
+      "The insurer should be notified and given an opportunity to inspect the damage.",
+      "The policyholder must obtain the required consent or authorization before proceeding with repairs.",
+      "A detailed repair estimate may be required."
+    ],
+    "relevant_pages": [],
+    "category": "claims_procedure",
+    "expected_chunk_ids": [
+      "cc6128b4-44d1-48f3-93ce-d16da3ccb0d3",
+      "8684b92b-8010-4310-8b39-394587bfc74d",
+      "6886731c-017e-4c9c-a514-4ab5003516bd"
+    ]
+  }
+]

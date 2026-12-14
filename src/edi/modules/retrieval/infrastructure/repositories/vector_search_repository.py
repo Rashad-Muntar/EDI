@@ -1,6 +1,8 @@
 
 from sqlalchemy import select, tuple_
 from sqlalchemy.orm import Session
+from sqlalchemy import func
+import re
 from uuid import UUID
 from edi.modules.ingestion.infrastructure.persistence.models import (
     DocumentChunkModel,
@@ -166,6 +168,78 @@ class VectorSearchRepository:
                 is_match=chunk["id"] in match_lookup,
             )
             for chunk in expanded
+        ]
+
+
+    def search_keyword(
+    self,
+    query: str,
+    limit: int = 5,
+) -> list[RetrievedChunk]:
+        if not query.strip():
+            raise ValueError("Search query cannot be empty.")
+
+        if limit <= 0:
+            raise ValueError("Limit must be greater than zero.")
+
+        search_vector = func.to_tsvector(
+            "english",
+            DocumentChunkModel.content,
+        )
+
+        search_terms = re.findall(r"[a-zA-Z0-9]+", query)
+
+        if not search_terms:
+                return []
+
+        or_query = " OR ".join(search_terms)
+
+        search_query = func.websearch_to_tsquery(
+                "english",
+                or_query,
+            )
+
+        keyword_score = func.ts_rank_cd(
+            search_vector,
+            search_query,
+        ).label("keyword_score")
+
+        statement = (
+            select(
+                DocumentChunkModel.id,
+                DocumentChunkModel.document_id,
+                DocumentChunkModel.chunk_index,
+                DocumentChunkModel.page_number,
+                DocumentChunkModel.content,
+                DocumentChunkModel.token_count,
+                DocumentModel.filename,
+                keyword_score,
+            )
+            .join(
+                DocumentModel,
+                DocumentChunkModel.document_id == DocumentModel.id,
+            )
+            .where(search_vector.bool_op("@@")(search_query))
+            .order_by(keyword_score.desc())
+            .limit(limit)
+        )
+
+        rows = self.session.execute(statement).all()
+
+        return [
+            RetrievedChunk(
+                id=row.id,
+                document_id=row.document_id,
+                chunk_index=row.chunk_index,
+                page_number=row.page_number,
+                content=row.content,
+                token_count=row.token_count,
+                filename=row.filename,
+                similarity=float(row.keyword_score),
+                semantic_rank=index,
+                is_match=True,
+            )
+            for index, row in enumerate(rows, start=1)
         ]
 
 
