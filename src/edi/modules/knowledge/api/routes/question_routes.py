@@ -1,6 +1,7 @@
+
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException
 
 from edi.modules.knowledge.api.dependencies import (
     get_question_answering_service,
@@ -14,9 +15,6 @@ from edi.modules.knowledge.application.services.question_answering_service impor
     QuestionAnsweringService,
 )
 
-
-
-
 router = APIRouter(
     prefix="/questions",
     tags=["Knowledge"],
@@ -26,7 +24,6 @@ router = APIRouter(
 @router.post(
     "",
     response_model=AskQuestionResponseSchema,
-    status_code=status.HTTP_200_OK,
 )
 def ask_question(
     request: AskQuestionRequestSchema,
@@ -34,11 +31,9 @@ def ask_question(
         QuestionAnsweringService,
         Depends(get_question_answering_service),
     ],
-):
+) -> AskQuestionResponseSchema:
     try:
-        result = service.answer_question(
-            question=request.question,
-        )
+        result = service.answer_question(request.question)
 
         return AskQuestionResponseSchema(
             answer=result.generated_answer.answer,
@@ -57,6 +52,6 @@ def ask_question(
 
     except ValueError as exc:
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
+            status_code=400,
             detail=str(exc),
         ) from exc
