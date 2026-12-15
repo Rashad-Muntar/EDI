@@ -12,6 +12,10 @@ from edi.modules.retrieval.domain.entities.retrieved_chunk import (
     RetrievedChunk,
 )
 
+from edi.modules.retrieval.application.services.query_expansion_service import (
+    QueryExpansionService,
+)
+
 
 class VectorSearchRepository:
     def __init__(self, session: Session):
@@ -171,33 +175,35 @@ class VectorSearchRepository:
         ]
 
 
+   
     def search_keyword(
-    self,
-    query: str,
-    limit: int = 5,
-) -> list[RetrievedChunk]:
+        self,
+        query: str,
+        limit: int = 5,
+    ) -> list[RetrievedChunk]:
         if not query.strip():
             raise ValueError("Search query cannot be empty.")
 
         if limit <= 0:
             raise ValueError("Limit must be greater than zero.")
 
-        search_vector = func.to_tsvector(
-            "english",
-            DocumentChunkModel.content,
-        )
-
-        search_terms = re.findall(r"[a-zA-Z0-9]+", query)
+        query_expander = QueryExpansionService()
+        search_terms = query_expander.expand(query)
 
         if not search_terms:
-                return []
+            return []
 
         or_query = " OR ".join(search_terms)
 
+        search_vector = func.to_tsvector(
+            "simple",
+            DocumentChunkModel.content,
+        )
+
         search_query = func.websearch_to_tsquery(
-                "english",
-                or_query,
-            )
+            "simple",
+            or_query,
+        )
 
         keyword_score = func.ts_rank_cd(
             search_vector,

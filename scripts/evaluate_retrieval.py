@@ -1,113 +1,176 @@
 
 import json
 from pathlib import Path
+from collections import defaultdict
 
 from edi.infrastructure.database.session import SessionLocal
-from edi.modules.retrieval.application.services.semantic_search_service import (
-    SemanticSearchService,
+from edi.modules.ingestion.infrastructure.embeddings.sentence_transformer_provider import (
+    SentenceTransformerProvider,
+)
+from edi.modules.retrieval.infrastructure.repositories.vector_search_repository import (
+    VectorSearchRepository,
+)
+from edi.modules.retrieval.application.services.hybrid_search_service import (
+    HybridSearchService,
 )
 
 
-TEST_CASES_PATH = Path("dataset/evaluation/rag_test_cases.json")
+DATASET_PATH = Path("dataset/evaluation/rag_test_cases.json")
+
 TOP_K = 5
+CANDIDATE_LIMIT = 10
 
 
-def load_test_cases() -> list[dict]:
-    with TEST_CASES_PATH.open("r", encoding="utf-8") as file:
-        return json.load(file)
+def calculate_metrics(results, expected_chunk_ids):
+    expected = set(expected_chunk_ids)
 
+    retrieved_ids = [str(chunk.id) for chunk in results]
 
-def evaluate_retrieval(
-    search_service: SemanticSearchService,
-    test_case: dict,
-) -> dict:
-    expected_ids = set(test_case["expected_chunk_ids"])
-
-    chunks = search_service.search(
-        question=test_case["question"],
-        limit=TOP_K,
-    )
-
-    # Evaluate original semantic matches only.
-    matches = sorted(
-        [chunk for chunk in chunks if chunk.is_match],
-        key=lambda chunk: chunk.semantic_rank or float("inf"),
-    )[:TOP_K]
-
-    retrieved_ids = {str(chunk.id) for chunk in matches}
-
-    relevant_retrieved = retrieved_ids.intersection(expected_ids)
-
-    precision = len(relevant_retrieved) / TOP_K
-    recall = len(relevant_retrieved) / len(expected_ids)
-
-    relevant_ranks = [
-        chunk.semantic_rank
-        for chunk in matches
-        if str(chunk.id) in expected_ids
-        and chunk.semantic_rank is not None
+    relevant = [
+        chunk_id for chunk_id in retrieved_ids
+        if chunk_id in expected
     ]
 
-    mrr = (
-        1 / min(relevant_ranks)
-        if relevant_ranks
-        else 0.0
+    precision = len(relevant) / TOP_K
+
+    recall = (
+        len(set(relevant)) / len(expected)
+        if expected else 0.0
     )
 
+    reciprocal_rank = 0.0
+
+    for rank, chunk_id in enumerate(retrieved_ids, start=1):
+        if chunk_id in expected:
+            reciprocal_rank = 1 / rank
+            break
+
     return {
-        "id": test_case["id"],
-        "expected_chunks": sorted(expected_ids),
-        "retrieved_chunks": [str(chunk.id) for chunk in matches],
-        "matched_chunks": sorted(relevant_retrieved),
-        "missing_chunks": sorted(expected_ids - retrieved_ids),
         "precision": precision,
         "recall": recall,
-        "mrr": mrr,
+        "mrr": reciprocal_rank,
+        "relevant_count": len(set(relevant)),
     }
 
 
+def evaluate_method(name, results, expected_ids):
+    metrics = calculate_metrics(results, expected_ids)
+
+    print(f"\n{name}")
+    print("-" * 55)
+
+    for rank, chunk in enumerate(results, start=1):
+        relevant = str(chunk.id) in expected_ids
+
+        print(
+            f"Rank {rank} | "
+            f"Page {chunk.page_number} | "
+            f"Chunk {chunk.chunk_index} | "
+            f"Relevant: {relevant} | "
+            f"ID: {chunk.id}"
+        )
+
+    print(f"Precision@{TOP_K}: {metrics['precision']:.2f}")
+    print(f"Recall@{TOP_K}:    {metrics['recall']:.2f}")
+    print(f"MRR:               {metrics['mrr']:.2f}")
+
+    return metrics
+
+
 def main():
-    test_cases = load_test_cases()
-    results = []
+    with DATASET_PATH.open("r", encoding="utf-8") as file:
+        test_cases = json.load(file)
+
+    embedding_provider = SentenceTransformerProvider()
+
+    totals = defaultdict(list)
 
     with SessionLocal() as session:
-        search_service = SemanticSearchService(session)
+        repository = VectorSearchRepository(session)
 
-        for test_case in test_cases:
-            result = evaluate_retrieval(search_service, test_case)
-            results.append(result)
-
-            print(f"\n{'=' * 60}")
-            print(f"TEST CASE: {result['id']}")
-            print(f"{'=' * 60}")
-
-            print(f"Expected chunks: {result['expected_chunks']}")
-            print(f"Retrieved chunks: {result['retrieved_chunks']}")
-            print(f"Matched chunks: {result['matched_chunks']}")
-            print(f"Missing chunks: {result['missing_chunks']}")
-
-            print(f"Precision@{TOP_K}: {result['precision']:.2f}")
-            print(f"Recall@{TOP_K}: {result['recall']:.2f}")
-            print(f"MRR: {result['mrr']:.2f}")
-
-    print(f"\n{'=' * 60}")
-    print("OVERALL RETRIEVAL PERFORMANCE")
-    print(f"{'=' * 60}")
-
-    count = len(results)
-
-    if count:
-        print(
-            f"Average Precision@{TOP_K}: "
-            f"{sum(r['precision'] for r in results) / count:.2f}"
+        hybrid_service = HybridSearchService(
+            repository=repository,
+            embedding_provider=embedding_provider,
         )
+
+        for case in test_cases:
+            case_id = case["id"]
+            question = case["question"]
+            expected_ids = set(case["expected_chunk_ids"])
+
+            print("\n" + "=" * 70)
+            print(f"TEST CASE: {case_id}")
+            print("=" * 70)
+            print(f"Question: {question}")
+
+            # 1. Raw semantic retrieval
+            query_embedding = embedding_provider.embed_text(question)
+
+            semantic_results = repository.search(
+                query_embedding=query_embedding,
+                limit=TOP_K,
+            )
+
+            # 2. Raw keyword retrieval
+            keyword_results = repository.search_keyword(
+                query=question,
+                limit=TOP_K,
+            )
+
+            # 3. Hybrid retrieval using RRF
+            hybrid_results = hybrid_service.search(
+                question=question,
+                limit=TOP_K,
+                candidate_limit=CANDIDATE_LIMIT,
+            )
+
+            methods = {
+                "SEMANTIC": semantic_results,
+                "KEYWORD": keyword_results,
+                "HYBRID": hybrid_results,
+            }
+
+            for method_name, results in methods.items():
+                metrics = evaluate_method(
+                    method_name,
+                    results,
+                    expected_ids,
+                )
+
+                totals[method_name].append(metrics)
+
+    # Overall macro averages
+    print("\n\n" + "=" * 70)
+    print("OVERALL RETRIEVAL EVALUATION")
+    print("=" * 70)
+
+    print(
+        f"{'Method':<15}"
+        f"{'Precision@5':<18}"
+        f"{'Recall@5':<15}"
+        f"{'MRR':<10}"
+    )
+
+    print("-" * 58)
+
+    for method_name, metrics_list in totals.items():
+        avg_precision = sum(
+            item["precision"] for item in metrics_list
+        ) / len(metrics_list)
+
+        avg_recall = sum(
+            item["recall"] for item in metrics_list
+        ) / len(metrics_list)
+
+        avg_mrr = sum(
+            item["mrr"] for item in metrics_list
+        ) / len(metrics_list)
+
         print(
-            f"Average Recall@{TOP_K}: "
-            f"{sum(r['recall'] for r in results) / count:.2f}"
-        )
-        print(
-            f"Mean Reciprocal Rank: "
-            f"{sum(r['mrr'] for r in results) / count:.2f}"
+            f"{method_name:<15}"
+            f"{avg_precision:<18.3f}"
+            f"{avg_recall:<15.3f}"
+            f"{avg_mrr:<10.3f}"
         )
 
 
