@@ -8,7 +8,6 @@ A local-first, multi-tenant Enterprise Document Intelligence Platform built agai
 - **Database & Search:** PostgreSQL 16 + `pgvector` + `citext` (with PostgreSQL FTS planned in Phase 4)
 - **Queue / Cache:** Valkey 8 + Celery
 - **OCR & Extraction (Phase 3):** PyMuPDF, `python-docx`, Tesseract OCR (English)
-- **Frontend:** React, TypeScript, Vite, Tailwind CSS v4, React Router (`npm`)
 - **Local AI (Phases 4–5):** Sentence Transformers + Ollama behind pluggable provider interfaces (with deterministic fakes for fast tests)
 
 ## Quick Start (Docker Compose)
@@ -35,7 +34,6 @@ A local-first, multi-tenant Enterprise Document Intelligence Platform built agai
    docker compose exec api python -m app.cli seed-demo
    ```
 5. Access:
-   - Frontend: `http://localhost:5173`
    - FastAPI OpenAPI docs: `http://localhost:8000/docs`
    - Health probes: `http://localhost:8000/api/v1/health/live` and `/api/v1/health/ready`
 
@@ -44,19 +42,10 @@ A local-first, multi-tenant Enterprise Document Intelligence Platform built agai
 ### Backend (`uv`)
 ```powershell
 cd backend
-uv sync --all-extras
+uv sync --extra dev
 uv run pytest tests/unit -v
 uv run ruff check .
 uv run mypy app
-```
-
-### Frontend (`npm`)
-```powershell
-cd frontend
-npm install
-npm run lint
-npm run typecheck
-npm run build
 ```
 
 ## Documentation
