@@ -11,6 +11,7 @@ from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging
 from app.core.middleware import RequestContextMiddleware
 from app.db.session import dispose_engine
+from app.modules.auth.router import router as auth_router
 from app.modules.health.router import router as health_router
 
 
@@ -47,6 +48,7 @@ def create_app() -> FastAPI:
 
     api_prefix = settings.api_v1_prefix
     app.include_router(health_router, prefix=api_prefix)
+    app.include_router(auth_router, prefix=api_prefix)
 
     return app
 
