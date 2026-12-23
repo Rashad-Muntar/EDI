@@ -13,6 +13,8 @@ from app.core.middleware import RequestContextMiddleware
 from app.db.session import dispose_engine
 from app.modules.auth.router import router as auth_router
 from app.modules.health.router import router as health_router
+from app.modules.organizations.router import router as organizations_router
+from app.modules.users.router import router as users_router
 
 
 @asynccontextmanager
@@ -49,6 +51,8 @@ def create_app() -> FastAPI:
     api_prefix = settings.api_v1_prefix
     app.include_router(health_router, prefix=api_prefix)
     app.include_router(auth_router, prefix=api_prefix)
+    app.include_router(organizations_router, prefix=api_prefix)
+    app.include_router(users_router, prefix=api_prefix)
 
     return app
 
