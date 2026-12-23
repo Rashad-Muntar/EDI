@@ -54,13 +54,12 @@ async def test_login_me_refresh_rotation_and_logout_revocation(
     assert new_refresh is not None and new_refresh != old_refresh
 
     # Replaying old rotated refresh token MUST fail
-    replay_resp = await client.post(
-        "/api/v1/auth/refresh",
-        cookies={"edi_refresh_token": old_refresh},
-    )
+    client.cookies.set("edi_refresh_token", old_refresh)
+    replay_resp = await client.post("/api/v1/auth/refresh")
     assert replay_resp.status_code == 401
 
     # Logout immediately revokes both access and refresh tokens (FR-002)
+    client.cookies.set("edi_refresh_token", new_refresh)
     logout_resp = await client.post(
         "/api/v1/auth/logout",
         headers={"Authorization": f"Bearer {new_access}"},
@@ -73,10 +72,8 @@ async def test_login_me_refresh_rotation_and_logout_revocation(
     )
     assert me_after.status_code == 401
 
-    refresh_after = await client.post(
-        "/api/v1/auth/refresh",
-        cookies={"edi_refresh_token": new_refresh},
-    )
+    client.cookies.set("edi_refresh_token", new_refresh)
+    refresh_after = await client.post("/api/v1/auth/refresh")
     assert refresh_after.status_code == 401
 
     # Audit trail recorded login & logout without storing secrets (FR-008)

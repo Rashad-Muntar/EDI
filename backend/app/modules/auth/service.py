@@ -327,10 +327,13 @@ async def refresh_auth_session(
         raise UnauthorizedError("No active organization membership.", code="AUTH_INVALID_REFRESH")
 
     active_org_id = session.active_organization_id
-    if active_org_id is not None and not user.is_super_admin:
-        if not any(m.organization_id == active_org_id for m in memberships):
-            active_org_id = memberships[0].organization_id
-            session.active_organization_id = active_org_id
+    if (
+        active_org_id is not None
+        and not user.is_super_admin
+        and not any(m.organization_id == active_org_id for m in memberships)
+    ):
+        active_org_id = memberships[0].organization_id
+        session.active_organization_id = active_org_id
 
     new_raw_refresh, new_refresh_hash = generate_refresh_token()
     session.refresh_token_hash = new_refresh_hash
