@@ -110,3 +110,15 @@ Only active Organization Admins of the owning organization can use the job endpo
 - `POST /organizations/{org_id}/ingestion/jobs/{job_id}/reprocess` requeues a completed job, including jobs completed before indexing was introduced. Prior chunks and vectors are removed when the new run is queued. It uses the same response codes as retry.
 
 Transient original-file failures receive at most three attempts per run. A failed broker handoff or an interrupted job can be retried. Unconfirmed handoffs are eligible after one minute, confirmed queued jobs after fifteen minutes without a claim, and interrupted worker claims after 150 seconds. OCR tool unavailability, recognition errors, page timeouts, and embedding runtime or profile errors are eligible for an admin retry. Failed jobs recorded with `OCR_REQUIRED` before OCR was available can also be retried. A page that cannot be rendered returns `OCR_RENDER_FAILED`. Worker responses omit tool output, recognized text, and storage paths. A failed run preserves the original and leaves the document outside the index.
+
+### Document search
+
+`POST /organizations/{org_id}/search` accepts a JSON body such as `{"query":"What does the policy cover after a hailstorm?","mode":"hybrid","limit":10}`. The default mode is `hybrid`. `keyword` uses English full-text search and supports quoted phrases and `OR`. `semantic` ranks passages by cosine distance to a local query embedding. `hybrid` combines the keyword and semantic rankings using reciprocal rank fusion. The result limit defaults to 10 and accepts 1–50. Queries accept up to 1,024 characters. Semantic and hybrid queries also observe the pinned model's 256-token limit, including special tokens.
+
+The response contains `items` in relevance order. Each result includes `document_id`, `filename`, `chunk_position`, `source_position`, `page_number`, `source_start`, `source_end`, and `passage`. `page_number` is null when the source has no page number. Offsets are zero-based character ranges with an exclusive end. A search with no matches returns an empty `items` array.
+
+An active organization member can search indexed documents they uploaded or currently have explicit read access to. Organization admin access to metadata does not grant access to search passages. Revocation applies to the next search with the same session. A request for an organization outside the caller's memberships returns `404`.
+
+An invalid query returns `422`. A local embedding problem returns `503` with `SEARCH_EMBEDDING_UNAVAILABLE`. An unavailable database search index returns `503` with `SEARCH_INDEX_UNAVAILABLE`. Keyword mode works without the embedding runtime.
+
+To run the search integration checks, set `EDI_SEARCH_TEST_DATABASE_URL` to an isolated PostgreSQL test database migrated to Alembic `head`, make the pinned model available in the local cache, and run `uv run pytest tests/integration/test_search_api.py`.

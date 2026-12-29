@@ -123,6 +123,25 @@ def get_embedding_provider(*, download: bool = False) -> EmbeddingProvider:
     )
 
 
+def _validate_embeddings(vectors: list[list[float]], expected_count: int) -> None:
+    if len(vectors) != expected_count or any(
+        len(vector) != EMBEDDING_DIMENSIONS
+        or not all(math.isfinite(value) for value in vector)
+        or not any(vector)
+        for vector in vectors
+    ):
+        raise IndexingError("EMBEDDING_INCOMPATIBLE")
+
+
+def embed_search_query(query: str) -> list[float]:
+    provider = get_embedding_provider()
+    if provider.profile != INDEX_PROFILE:
+        raise IndexingError("EMBEDDING_INCOMPATIBLE")
+    vectors = provider.encode_batch([query])
+    _validate_embeddings(vectors, 1)
+    return vectors[0]
+
+
 @dataclass(frozen=True)
 class ChunkSource:
     page_position: int
@@ -189,13 +208,7 @@ def build_index(
     for offset in range(0, len(sources), EMBEDDING_BATCH_SIZE):
         batch = sources[offset : offset + EMBEDDING_BATCH_SIZE]
         vectors = provider.encode_batch([source.text for source in batch])
-        if len(vectors) != len(batch) or any(
-            len(vector) != EMBEDDING_DIMENSIONS
-            or not all(math.isfinite(value) for value in vector)
-            or not any(vector)
-            for vector in vectors
-        ):
-            raise IndexingError("EMBEDDING_INCOMPATIBLE")
+        _validate_embeddings(vectors, len(batch))
         chunks.extend(
             IndexedChunk(source, vector) for source, vector in zip(batch, vectors, strict=True)
         )

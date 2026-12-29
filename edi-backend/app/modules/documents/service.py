@@ -135,7 +135,7 @@ def _owner_or_grantee(user_id: uuid.UUID) -> ColumnElement[bool]:
 def document_content_scope(
     actor: AuthContext, org_id: uuid.UUID
 ) -> tuple[ColumnElement[bool], ...]:
-    """Authorize original-file reads using the caller's current membership and grants."""
+    """Authorize document content reads using the caller's current membership and grants."""
     _require_document_membership(actor, org_id)
     return (
         Document.organization_id == org_id,

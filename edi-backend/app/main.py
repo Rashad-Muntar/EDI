@@ -16,6 +16,7 @@ from app.modules.documents.router import router as documents_router
 from app.modules.health.router import router as health_router
 from app.modules.ingestion.router import router as ingestion_router
 from app.modules.organizations.router import router as organizations_router
+from app.modules.retrieval.router import router as retrieval_router
 from app.modules.users.router import router as users_router
 
 
@@ -56,6 +57,7 @@ def create_app() -> FastAPI:
     app.include_router(organizations_router, prefix=api_prefix)
     app.include_router(documents_router, prefix=api_prefix)
     app.include_router(ingestion_router, prefix=api_prefix)
+    app.include_router(retrieval_router, prefix=api_prefix)
     app.include_router(users_router, prefix=api_prefix)
 
     return app
