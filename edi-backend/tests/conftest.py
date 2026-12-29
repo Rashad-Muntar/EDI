@@ -1,17 +1,52 @@
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator
+import logging
+from collections.abc import AsyncGenerator, Iterator
+from io import StringIO
 
 import httpx
 import pytest
+import structlog
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.core.config import Settings, get_settings
+from app.core.logging import configure_logging
 from app.core.security import hash_password
 from app.db.models import Base, Organization, OrganizationMembership, User
 from app.db.session import get_db
 from app.main import create_app
+
+
+@pytest.fixture
+def json_logging(monkeypatch: pytest.MonkeyPatch) -> Iterator[StringIO]:
+    previous = structlog.get_config()
+    root = logging.getLogger()
+    level = root.level
+    monkeypatch.setattr(root, "handlers", root.handlers.copy())
+    for name in (
+        "uvicorn",
+        "uvicorn.error",
+        "uvicorn.access",
+        "celery",
+        "celery.task",
+        "celery.redirected",
+    ):
+        runtime = logging.getLogger(name)
+        monkeypatch.setattr(runtime, "handlers", runtime.handlers.copy())
+        monkeypatch.setattr(runtime, "propagate", runtime.propagate)
+        monkeypatch.setattr(runtime, "disabled", runtime.disabled)
+    configure_logging("INFO")
+    structlog.configure(cache_logger_on_first_use=False)
+    stream = StringIO()
+    handler = root.handlers[0]
+    assert isinstance(handler, logging.StreamHandler)
+    handler.setStream(stream)
+    try:
+        yield stream
+    finally:
+        root.setLevel(level)
+        structlog.configure(**previous)
 
 
 @pytest.fixture

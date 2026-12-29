@@ -20,6 +20,27 @@ FACT = "The roof damage deductible is $750."
 QUESTION = "What is the roof damage deductible?"
 
 
+def _assert_question_timings(json_logging, response, outcome: str, generation_outcome: str) -> None:
+    output = json_logging.getvalue()
+    assert all(
+        value not in output for value in (QUESTION, FACT, "policy.pdf", "PRIVATE_MODEL_MARKER")
+    )
+    cid = response.headers["X-Correlation-ID"]
+    records = {
+        row["event"]: row
+        for row in map(json.loads, output.splitlines())
+        if row.get("correlation_id") == cid
+    }
+    retrieval = records["question_retrieval"]
+    generation = records["question_generation"]
+    total = records["question_answering_finished"]
+    assert retrieval["outcome"] == "succeeded"
+    assert generation["outcome"] == generation_outcome
+    assert total["outcome"] == outcome
+    assert 0 <= retrieval["duration_ms"] <= total["duration_ms"]
+    assert 0 <= generation["duration_ms"] <= total["duration_ms"]
+
+
 class RecordingModel:
     def __init__(self) -> None:
         self.inputs: list[dict] = []
@@ -42,7 +63,7 @@ def model(monkeypatch) -> RecordingModel:
 
 @pytest.mark.parametrize("page_number", [7, None])
 async def test_citations_resolve_to_exact_source_text(
-    client, db_session, seed_data, model, page_number
+    client, db_session, seed_data, model, page_number, json_logging
 ):
     org_id = seed_data["org_a"].id
     employee_id = seed_data["acme_employee"].id
@@ -89,6 +110,7 @@ async def test_citations_resolve_to_exact_source_text(
             ],
         }
     ]
+    _assert_question_timings(json_logging, response, "answered", "succeeded")
 
 
 async def test_private_sources_and_revocation_during_inference(
@@ -146,7 +168,7 @@ async def test_private_sources_and_revocation_during_inference(
 
 @pytest.mark.parametrize("selections", [[99], [1, 99], []])
 async def test_missing_or_invented_model_evidence_abstains(
-    client, db_session, seed_data, model, selections
+    client, db_session, seed_data, model, selections, json_logging
 ):
     org_id = seed_data["org_a"].id
     employee_id = seed_data["acme_employee"].id
@@ -166,9 +188,12 @@ async def test_missing_or_invented_model_evidence_abstains(
     assert response.json()["status"] == "insufficient_evidence"
     assert response.json()["citations"] == []
     assert len(model.inputs) == 1
+    _assert_question_timings(json_logging, response, "insufficient_evidence", "succeeded")
 
 
-async def test_model_dependency_error_is_reported_safely(client, db_session, seed_data, model):
+async def test_model_dependency_error_is_reported_safely(
+    client, db_session, seed_data, model, json_logging
+):
     org_id = seed_data["org_a"].id
     await add_indexed_document(
         db_session,
@@ -182,7 +207,7 @@ async def test_model_dependency_error_is_reported_safely(client, db_session, see
     async def unavailable() -> None:
         raise DependencyUnavailableError(
             "The local answer model is unavailable.", code="ANSWER_MODEL_UNAVAILABLE"
-        )
+        ) from RuntimeError("PRIVATE_MODEL_MARKER")
 
     model.before_return = unavailable
     response = await client.post(
@@ -191,6 +216,32 @@ async def test_model_dependency_error_is_reported_safely(client, db_session, see
     assert response.status_code == 503
     assert response.json()["error"]["code"] == "ANSWER_MODEL_UNAVAILABLE"
     assert FACT not in response.text
+    _assert_question_timings(json_logging, response, "failed", "failed")
+
+
+async def test_empty_retrieval_logs_question_duration_without_a_model_call(
+    client, seed_data, model, json_logging
+):
+    org_id = seed_data["org_a"].id
+    employee = await login_headers(client, "emp@acme.example.com", seed_data["password"])
+    response = await client.post(
+        f"/api/v1/organizations/{org_id}/questions", headers=employee, json={"question": QUESTION}
+    )
+    assert response.status_code == 200
+    assert response.json()["status"] == "insufficient_evidence" and model.inputs == []
+    cid = response.headers["X-Correlation-ID"]
+    records = {
+        row["event"]: row
+        for row in map(json.loads, json_logging.getvalue().splitlines())
+        if row.get("correlation_id") == cid
+    }
+    assert "question_generation" not in records
+    assert records["question_answering_finished"]["outcome"] == "insufficient_evidence"
+    assert (
+        0
+        <= records["question_retrieval"]["duration_ms"]
+        <= records["question_answering_finished"]["duration_ms"]
+    )
 
 
 async def test_live_ollama_grounding_and_abstention(client, db_session, seed_data, test_settings):

@@ -4,11 +4,11 @@ import asyncio
 import uuid
 from pathlib import Path
 
-from celery import Celery, Task
+from celery import Celery, Task, signals
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.config import get_settings
-from app.core.logging import correlation_id_ctx
+from app.core.logging import configure_logging, get_logger, job_log_context
 from app.db.session import dispose_engine, get_engine, get_session_factory
 
 INGESTION_TASK = "ingestion.process_document"
@@ -16,6 +16,7 @@ EVALUATION_TASK = "evaluation.run_comparison"
 WORKER_TIME_LIMIT = 120
 
 settings = get_settings()
+logger = get_logger(__name__)
 
 celery_app = Celery(
     "edi_worker",
@@ -35,6 +36,13 @@ celery_app.conf.update(
     broker_connection_timeout=3,
     broker_transport_options={"socket_connect_timeout": 2, "socket_timeout": 3},
 )
+
+
+@signals.setup_logging.connect
+def configure_worker_logging(**_kwargs: object) -> None:
+    configure_logging(settings.log_level)
+    if celery_app.conf.worker_redirect_stdouts:
+        celery_app.log.redirect_stdouts(celery_app.conf.worker_redirect_stdouts_level)
 
 
 @celery_app.task(name="system.ping")
@@ -67,20 +75,24 @@ def process_document(
         finally:
             await dispose_engine()
 
-    correlation = correlation_id_ctx.set(job_id)
-    try:
-        delay = asyncio.run(run())
-    except SQLAlchemyError:
-        # Keep broker-side database outage retries bounded. A stale job is recoverable by admins.
-        raise task.retry(countdown=5, max_retries=3) from None
-    finally:
-        correlation_id_ctx.reset(correlation)
-    if delay is not None:
-        raise task.retry(countdown=delay, max_retries=3)
+    with job_log_context(delivery.job_id, task.request.headers):
+        try:
+            delay = asyncio.run(run())
+        except SQLAlchemyError as exc:
+            logger.warning(
+                "ingestion_worker_retry",
+                failure_code="DATABASE_UNAVAILABLE",
+                error_type=type(exc).__name__,
+                generation=generation,
+            )
+            # Keep broker-side database outage retries bounded.
+            raise task.retry(countdown=5, max_retries=3) from None
+        if delay is not None:
+            raise task.retry(countdown=delay, max_retries=3)
 
 
-@celery_app.task(name=EVALUATION_TASK, ignore_result=True)
-def run_evaluation(organization_id: str, run_id: str) -> None:
+@celery_app.task(name=EVALUATION_TASK, bind=True, ignore_result=True)
+def run_evaluation(task: Task, organization_id: str, run_id: str) -> None:
     from app.modules.evaluation.runner import BenchmarkModel, execute_comparison
 
     async def run() -> None:
@@ -96,8 +108,5 @@ def run_evaluation(organization_id: str, run_id: str) -> None:
         finally:
             await dispose_engine()
 
-    correlation = correlation_id_ctx.set(run_id)
-    try:
+    with job_log_context(uuid.UUID(run_id), task.request.headers):
         asyncio.run(run())
-    finally:
-        correlation_id_ctx.reset(correlation)

@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 import uuid
+from contextlib import asynccontextmanager
 from io import BytesIO
 from itertools import pairwise
 from pathlib import Path
@@ -16,6 +18,7 @@ from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject, Num
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.concurrency import run_in_threadpool
 
 from app.core.config import Settings
 from app.db.base import utcnow
@@ -23,10 +26,11 @@ from app.db.models import AuditEvent, Document, DocumentChunk, ExtractedPage, Pr
 from app.modules.documents.models.validation import DOCX, PDF
 from app.modules.documents.storage import LocalOriginalFileStorage
 from app.modules.ingestion import ocr
-from app.modules.ingestion.extraction import PageText
+from app.modules.ingestion.extraction import ExtractionError, PageText
 from app.modules.ingestion.indexing import INDEX_PROFILE, IndexingError, build_index
 from app.modules.ingestion.models import JobStatus
 from app.modules.ingestion.service import DISPATCH_GRACE, WORKER_LEASE, Delivery, process_delivery
+from app.worker import celery_app as worker
 from app.worker.celery_app import INGESTION_TASK, celery_app
 from tests.integration.test_document_upload_api import _docx, _login, _org_id, _pdf
 
@@ -106,6 +110,79 @@ def _delivery(publisher: Mock) -> Delivery:
     assert publisher.call_args.args == (INGESTION_TASK,)
     organization, job, generation, attempts = publisher.call_args.kwargs["args"]
     return Delivery(uuid.UUID(organization), uuid.UUID(job), generation, attempts)
+
+
+@pytest.mark.parametrize("failure", [False, True])
+async def test_ingestion_worker_preserves_job_correlation_and_safe_timing(
+    client,
+    db_session,
+    seed_data,
+    test_settings,
+    tmp_path,
+    publisher,
+    monkeypatch,
+    json_logging,
+    failure,
+):
+    org_id = _org_id(seed_data["org_a"])
+    test_settings.local_storage_path = str(tmp_path)
+    owner = await _login(client, "emp@acme.example.com")
+    cid = str(uuid.uuid4())
+    private_name = "PRIVATE_FILENAME_MARKER.docx"
+    document = _docx(
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        "<w:body><w:p><w:r><w:t>PRIVATE_CONTENT_MARKER</w:t></w:r></w:p></w:body></w:document>"
+    )
+    upload = await client.post(
+        f"/api/v1/organizations/{org_id}/documents",
+        params={"filename": private_name},
+        headers={**owner, "Content-Type": DOCX, "X-Correlation-ID": cid},
+        content=document,
+    )
+    assert upload.status_code == 201
+    args = publisher.call_args.kwargs["args"]
+    headers = publisher.call_args.kwargs["headers"]
+    assert headers == {"edi_correlation_id": cid}
+
+    @asynccontextmanager
+    async def worker_session():
+        yield db_session
+
+    monkeypatch.setattr(worker, "get_session_factory", lambda: worker_session)
+    monkeypatch.setattr(worker, "get_settings", lambda: test_settings)
+    if failure:
+
+        def fail(*_):
+            raise ExtractionError("INVALID_ORIGINAL") from RuntimeError("PRIVATE_FAILURE_MARKER")
+
+        monkeypatch.setattr("app.modules.ingestion.service.extract_text", fail)
+
+    await run_in_threadpool(
+        celery_app.tasks[INGESTION_TASK].apply, args=args, headers=headers, throw=True
+    )
+    text = json_logging.getvalue()
+    for secret in (
+        private_name,
+        "PRIVATE_CONTENT_MARKER",
+        "PRIVATE_FAILURE_MARKER",
+        owner["Authorization"],
+    ):
+        assert secret not in text
+    logs = {
+        row["event"]: row
+        for row in map(json.loads, text.splitlines())
+        if row.get("job_id") == args[1]
+    }
+    for event in (
+        "ingestion_dispatched",
+        "ingestion_processing_started",
+        "ingestion_processing_finished",
+    ):
+        assert logs[event]["correlation_id"] == cid and logs[event]["generation"] == 1
+    finished = logs["ingestion_processing_finished"]
+    assert finished["attempt"] == 1 and finished["duration_ms"] >= 0
+    assert finished["outcome"] == ("failed" if failure else "succeeded")
+    assert finished["failure_code"] == ("INVALID_ORIGINAL" if failure else None)
 
 
 @pytest.mark.parametrize(
@@ -529,8 +606,7 @@ def test_chunking_tokenizes_large_pages_in_bounded_windows(
     )
     assert chunks[0].source.start == 0 and chunks[-1].source.end == len(source)
     assert all(
-        previous.source.end >= following.source.start
-        for previous, following in pairwise(chunks)
+        previous.source.end >= following.source.start for previous, following in pairwise(chunks)
     )
     assert offsets.call_count < len(chunks)
     assert all(len(call.args[0]) <= 8192 for call in offsets.call_args_list)

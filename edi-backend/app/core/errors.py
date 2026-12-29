@@ -7,6 +7,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from app.core.logging import correlation_id_ctx, get_logger
+from app.core.middleware import request_log_fields
 
 logger = get_logger("app.errors")
 
@@ -115,7 +116,7 @@ def register_exception_handlers(app: FastAPI) -> None:
                 "app_error",
                 code=exc.code,
                 status_code=exc.status_code,
-                path=request.url.path,
+                **request_log_fields(request),
             )
         return error_response(
             status_code=exc.status_code,
@@ -170,12 +171,11 @@ def register_exception_handlers(app: FastAPI) -> None:
     @app.exception_handler(Exception)
     async def handle_unexpected_error(request: Request, exc: Exception) -> JSONResponse:
         cid = _request_correlation_id(request)
-        logger.exception(
+        logger.error(
             "unhandled_exception",
-            path=request.url.path,
-            method=request.method,
+            **request_log_fields(request),
             error_type=type(exc).__name__,
-            correlation_id=cid,
+            correlation_id=getattr(request.state, "log_correlation_id", None),
         )
         return error_response(
             status_code=500,

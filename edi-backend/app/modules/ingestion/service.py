@@ -5,6 +5,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
+from time import perf_counter
 
 from billiard.exceptions import SoftTimeLimitExceeded
 from kombu.exceptions import OperationalError
@@ -16,7 +17,7 @@ from starlette.concurrency import run_in_threadpool
 
 from app.core.config import get_settings
 from app.core.errors import ConflictError, ForbiddenError, NotFoundError
-from app.core.logging import get_logger
+from app.core.logging import JOB_CORRELATION_HEADER, get_logger, job_log_headers
 from app.db.base import utcnow
 from app.modules.audit.service import record_audit_event
 from app.modules.auth.service import AuthContext, ensure_utc
@@ -209,6 +210,12 @@ def _mark_queued(document: Document, job: ProcessingJob) -> None:
 
 
 async def dispatch_job(db: AsyncSession, delivery: Delivery, *, delay: int = 0) -> bool:
+    headers = job_log_headers(delivery.job_id)
+    context = {
+        "job_id": str(delivery.job_id),
+        "correlation_id": headers[JOB_CORRELATION_HEADER],
+        "generation": delivery.generation,
+    }
     try:
         await run_in_threadpool(
             celery_app.send_task,
@@ -221,11 +228,13 @@ async def dispatch_job(db: AsyncSession, delivery: Delivery, *, delay: int = 0) 
             ],
             countdown=delay,
             retry=False,
+            headers=headers,
         )
         sent = True
+        logger.info("ingestion_dispatched", **context)
     except (OperationalError, OSError, RedisError):
         sent = False
-        logger.warning("ingestion_dispatch_failed", job_id=str(delivery.job_id))
+        logger.warning("ingestion_dispatch_failed", **context, failure_code="QUEUE_UNAVAILABLE")
 
     try:
         locked = await _lock_job(db, delivery.organization_id, delivery.job_id)
@@ -240,7 +249,9 @@ async def dispatch_job(db: AsyncSession, delivery: Delivery, *, delay: int = 0) 
     except SQLAlchemyError:
         # An unconfirmed handoff becomes eligible for an admin retry after the dispatch grace.
         await db.rollback()
-        logger.warning("ingestion_dispatch_unconfirmed", job_id=str(delivery.job_id))
+        logger.warning(
+            "ingestion_dispatch_unconfirmed", **context, failure_code="QUEUE_UNCONFIRMED"
+        )
     return sent
 
 
@@ -342,15 +353,15 @@ async def _finish_job(
     pages: list[PageText],
     chunks: list[IndexedChunk],
     failure: str | None,
-) -> None:
+) -> str:
     locked = await _lock_job(db, claim.organization_id, claim.job_id)
     if locked is None:
         await db.rollback()
-        return
+        return "superseded"
     document, job = locked
     if job.status != JobStatus.PROCESSING or Delivery.from_job(job) != claim:
         await db.rollback()
-        return
+        return "superseded"
 
     retry = failure == "ORIGINAL_UNAVAILABLE" and job.attempts < MAX_ATTEMPTS
     if retry:
@@ -396,15 +407,10 @@ async def _finish_job(
         document.status = DocumentStatus.INDEXED
 
     await db.commit()
-    logger.info(
-        "ingestion_processing_finished",
-        job_id=str(claim.job_id),
-        attempt=claim.attempts,
-        failure_code=failure,
-        retry=retry,
-    )
     if retry:
-        await dispatch_job(db, claim, delay=2**claim.attempts)
+        sent = await dispatch_job(db, claim, delay=2**claim.attempts)
+        return "retry_scheduled" if sent else "retry_dispatch_failed"
+    return "failed" if failure is not None else "succeeded"
 
 
 async def process_delivery(
@@ -424,6 +430,13 @@ async def process_delivery(
         if remaining > 0:
             await db.rollback()
             return math.ceil(remaining)
+        logger.warning(
+            "ingestion_lease_expired",
+            job_id=str(delivery.job_id),
+            generation=delivery.generation,
+            attempt=job.attempts,
+            failure_code="WORKER_INTERRUPTED",
+        )
         if job.attempts < MAX_ATTEMPTS:
             _mark_queued(document, job)
             replacement = Delivery.from_job(job)
@@ -443,29 +456,51 @@ async def process_delivery(
     claim = Delivery.from_job(job)
     key, media_type = document.storage_key, document.content_type
     await db.commit()
-    logger.info("ingestion_processing_started", job_id=str(claim.job_id), attempt=claim.attempts)
+    started = perf_counter()
+    context = {
+        "job_id": str(claim.job_id),
+        "generation": claim.generation,
+        "attempt": claim.attempts,
+        "correlation_id": job_log_headers(claim.job_id)[JOB_CORRELATION_HEADER],
+    }
+    logger.info("ingestion_processing_started", **context)
 
     pages: list[PageText] = []
     chunks: list[IndexedChunk] = []
     failure = None
+    outcome = "interrupted"
+    error_type = None
     try:
-        if key is None or media_type is None:
-            raise ExtractionError("INVALID_ORIGINAL")
-        storage = LocalOriginalFileStorage(storage_path)
-        with await storage.open(key) as document_file:
-            pages = extract_text(document_file, media_type)
-        settings = get_settings()
-        chunks = build_index(
-            pages,
-            provider=get_embedding_provider(),
-            size=settings.chunk_size_tokens,
-            overlap=settings.chunk_overlap_tokens,
+        try:
+            if key is None or media_type is None:
+                raise ExtractionError("INVALID_ORIGINAL")
+            storage = LocalOriginalFileStorage(storage_path)
+            with await storage.open(key) as document_file:
+                pages = extract_text(document_file, media_type)
+            settings = get_settings()
+            chunks = build_index(
+                pages,
+                provider=get_embedding_provider(),
+                size=settings.chunk_size_tokens,
+                overlap=settings.chunk_overlap_tokens,
+            )
+        except (ExtractionError, IndexingError) as exc:
+            failure = exc.code
+        except OSError:
+            failure = "ORIGINAL_UNAVAILABLE"
+        except SoftTimeLimitExceeded:
+            failure = "PROCESSING_TIMEOUT"
+        outcome = await _finish_job(db, claim, pages=pages, chunks=chunks, failure=failure)
+    except Exception as exc:
+        error_type = type(exc).__name__
+        raise
+    finally:
+        logger.info(
+            "ingestion_processing_finished",
+            **context,
+            outcome=outcome,
+            duration_ms=round((perf_counter() - started) * 1000, 2),
+            failure_code=failure,
+            error_type=error_type,
         )
-    except (ExtractionError, IndexingError) as exc:
-        failure = exc.code
-    except OSError:
-        failure = "ORIGINAL_UNAVAILABLE"
-    except SoftTimeLimitExceeded:
-        failure = "PROCESSING_TIMEOUT"
-    await _finish_job(db, claim, pages=pages, chunks=chunks, failure=failure)
     return None

@@ -19,12 +19,14 @@ def test_settings_rejects_invalid_log_level() -> None:
 
 
 def test_settings_rejects_weak_secret_in_production() -> None:
-    with pytest.raises(ValidationError):
+    marker = "WEAK_CONFIG_KEY_MARKER"
+    with pytest.raises(ValidationError) as failure:
         Settings(
             app_env="production",
-            jwt_secret_key="short",
+            jwt_secret_key=marker,
             cookie_secure=True,
         )
+    assert marker not in str(failure.value)
 
 
 def test_settings_rejects_placeholder_secret_in_production() -> None:

@@ -13,6 +13,7 @@ from starlette.concurrency import run_in_threadpool
 
 from app.core.config import EMBEDDING_DIMENSIONS, EMBEDDING_MODEL, EMBEDDING_REVISION, get_settings
 from app.core.errors import ConflictError, DependencyUnavailableError, ForbiddenError, NotFoundError
+from app.core.logging import get_logger, job_log_headers
 from app.db.base import utcnow
 from app.modules.auth.service import AuthContext, active_membership, ensure_utc
 from app.modules.evaluation.dataset import (
@@ -31,6 +32,7 @@ from app.worker.celery_app import EVALUATION_TASK, celery_app
 QUEUE_TIMEOUT = timedelta(hours=24)
 HEARTBEAT_TIMEOUT = timedelta(minutes=5)
 COST_METHOD = "Local Ollama provider fee: USD 0. Hardware and electricity are excluded."
+logger = get_logger(__name__)
 
 
 async def admin_is_active(db: AsyncSession, user_id: uuid.UUID, org_id: uuid.UUID) -> bool:
@@ -91,7 +93,12 @@ def _configuration(cutoffs: list[int]) -> dict[str, Any]:
 
 
 def publish_run(org_id: uuid.UUID, run_id: uuid.UUID) -> None:
-    celery_app.send_task(EVALUATION_TASK, args=[str(org_id), str(run_id)], retry=False)
+    celery_app.send_task(
+        EVALUATION_TASK,
+        args=[str(org_id), str(run_id)],
+        retry=False,
+        headers=job_log_headers(run_id),
+    )
 
 
 async def queue_comparison(
@@ -157,7 +164,11 @@ async def queue_comparison(
         ) from None
     try:
         await run_in_threadpool(publish_run, org_id, run.id)
+        logger.info("evaluation_dispatched", job_id=str(run.id))
     except (OSError, OperationalError):
+        logger.warning(
+            "evaluation_dispatch_failed", job_id=str(run.id), failure_code="QUEUE_UNAVAILABLE"
+        )
         await db.execute(
             update(EvaluationRun)
             .where(

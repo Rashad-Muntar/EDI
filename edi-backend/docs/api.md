@@ -19,6 +19,14 @@ All error responses return a consistent JSON structure with a correlation ID hea
 }
 ```
 
+#### Backend logs
+
+The API and Celery worker emit structured JSON to standard output. Pass a UUID in `X-Correlation-ID` to use the same searchable ID in the response, API logs, and queued work. For compatibility the API echoes legacy non-UUID values, while logs use their deterministic UUIDv5 representation with the standard OID namespace. Worker events also include a stable `job_id`, so automatic and manual retries can be followed across requests. Jobs published without an originating request use their job ID for correlation.
+
+`http_request` records the route template, status, and duration in milliseconds. `ingestion_processing_finished` records the attempt, generation, duration, and outcome, with a controlled failure code where applicable. `question_answering_finished` measures the answer pipeline through citation verification. `question_retrieval` records the retrieval stage, and `question_generation` records the model call when it runs. Request timing also covers authentication and any history write. Reranking timing applies when a reranker is enabled.
+
+Log events omit raw URLs, paths supplied by clients, credentials, filenames, source text, question and answer text, and exception messages or stack traces. Dependency diagnostics retain their logger, severity, operation, and error type where available.
+
 ## Endpoints
 
 ### Health
