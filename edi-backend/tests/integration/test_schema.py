@@ -35,6 +35,8 @@ async def test_schema_creates_all_tables() -> None:
             "organization_invitations",
             "documents",
             "document_permissions",
+            "processing_jobs",
+            "extracted_pages",
             "auth_sessions",
             "audit_events",
         }

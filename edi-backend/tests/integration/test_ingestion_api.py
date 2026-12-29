@@ -1,0 +1,278 @@
+from __future__ import annotations
+
+import uuid
+from io import BytesIO
+from pathlib import Path
+from unittest.mock import Mock
+
+import httpx
+import pytest
+from kombu.exceptions import OperationalError
+from pypdf import PdfWriter
+from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import Settings
+from app.db.base import utcnow
+from app.db.models import AuditEvent, Document, ExtractedPage, ProcessingJob
+from app.modules.documents.models.validation import DOCX, PDF
+from app.modules.documents.storage import LocalOriginalFileStorage
+from app.modules.ingestion.models import JobStatus
+from app.modules.ingestion.service import DISPATCH_GRACE, WORKER_LEASE, Delivery, process_delivery
+from app.worker.celery_app import INGESTION_TASK, celery_app
+from tests.integration.test_document_upload_api import _docx, _login, _org_id, _pdf
+
+
+@pytest.fixture
+def publisher(monkeypatch: pytest.MonkeyPatch) -> Mock:
+    send = Mock()
+    monkeypatch.setattr(celery_app, "send_task", send)
+    return send
+
+
+def _text_pdf() -> bytes:
+    writer = PdfWriter()
+    for text in (b"First digital page", b"Second digital page"):
+        page = writer.add_blank_page(100, 100)
+        page[NameObject("/Resources")] = DictionaryObject(
+            {
+                NameObject("/Font"): DictionaryObject(
+                    {
+                        NameObject("/F1"): DictionaryObject(
+                            {
+                                NameObject("/Type"): NameObject("/Font"),
+                                NameObject("/Subtype"): NameObject("/Type1"),
+                                NameObject("/BaseFont"): NameObject("/Helvetica"),
+                            }
+                        ),
+                    }
+                ),
+            }
+        )
+        stream = DecodedStreamObject()
+        stream.set_data(b"BT /F1 12 Tf 8 60 Td (" + text + b") Tj ET")
+        page.replace_contents(stream)
+    result = BytesIO()
+    writer.write(result)
+    return result.getvalue()
+
+
+async def _upload(
+    client: httpx.AsyncClient,
+    org_id: uuid.UUID,
+    owner: dict[str, str],
+    mime_type: str,
+    content: bytes,
+) -> uuid.UUID:
+    filename = "original.pdf" if mime_type == PDF else "original.docx"
+    response = await client.post(
+        f"/api/v1/organizations/{org_id}/documents",
+        params={"filename": filename},
+        headers={**owner, "Content-Type": mime_type},
+        content=content,
+    )
+    assert response.status_code == 201, response.text
+    document_id = uuid.UUID(response.json()["id"])
+    assert response.json() == {"id": str(document_id), "status": "uploaded"}
+    return document_id
+
+
+def _delivery(publisher: Mock) -> Delivery:
+    assert publisher.call_args.args == (INGESTION_TASK,)
+    organization, job, generation, attempts = publisher.call_args.kwargs["args"]
+    return Delivery(uuid.UUID(organization), uuid.UUID(job), generation, attempts)
+
+
+@pytest.mark.parametrize(
+    ("mime_type", "source", "expected"),
+    [
+        (PDF, _text_pdf(), [(1, "First digital page"), (2, "Second digital page")]),
+        (DOCX, _docx(), [(None, "Example")]),
+    ],
+)
+async def test_upload_queues_digital_extraction_and_replay_is_idempotent(
+    client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    test_settings: Settings,
+    seed_data: dict[str, object],
+    tmp_path: Path,
+    publisher: Mock,
+    monkeypatch: pytest.MonkeyPatch,
+    mime_type: str,
+    source: bytes,
+    expected: list[tuple[int | None, str]],
+) -> None:
+    org_id = _org_id(seed_data["org_a"])
+    test_settings.local_storage_path = str(tmp_path)
+    owner = await _login(client, "emp@acme.example.com")
+    admin = await _login(client, "admin@acme.example.com")
+    document_id = await _upload(client, org_id, owner, mime_type, source)
+    assert publisher.call_count == 1
+    delivery = _delivery(publisher)
+    assert delivery.organization_id == org_id
+    jobs_path = f"/api/v1/organizations/{org_id}/ingestion/jobs"
+    path = f"{jobs_path}/{delivery.job_id}"
+    queued = await client.get(jobs_path, headers=admin, params={"status": "queued"})
+    assert queued.json()["total"] == 1
+    assert queued.json()["items"][0]["document_id"] == str(document_id)
+    assert (await client.get(path, headers=admin)).json()["status"] == "queued"
+
+    original_open = LocalOriginalFileStorage.open
+
+    async def observe_processing(storage: LocalOriginalFileStorage, key: uuid.UUID):
+        progress = (await client.get(path, headers=admin)).json()
+        assert progress["status"] == "processing" and progress["attempts"] == 1
+        return await original_open(storage, key)
+
+    monkeypatch.setattr(LocalOriginalFileStorage, "open", observe_processing)
+    await process_delivery(db_session, delivery, storage_path=tmp_path)
+    await process_delivery(db_session, delivery, storage_path=tmp_path)
+    completed = (await client.get(path, headers=admin)).json()
+    assert completed["status"] == "succeeded" and completed["attempts"] == 1
+    assert "text" not in completed
+    pages = (await db_session.scalars(select(ExtractedPage).order_by(ExtractedPage.position))).all()
+    assert [(page.page_number, page.text) for page in pages] == expected
+    assert all(page.document_id == document_id and page.organization_id == org_id for page in pages)
+    document = await db_session.get(Document, document_id)
+    assert document is not None and document.status == "uploaded"
+    await client.delete(f"/api/v1/organizations/{org_id}/documents/{document_id}", headers=owner)
+    assert (await db_session.scalars(select(ExtractedPage))).all() == []
+    assert (await client.get(path, headers=admin)).status_code == 404
+
+
+async def test_worker_failure_has_bounded_retries_and_admin_retry_fences_old_messages(
+    client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    test_settings: Settings,
+    seed_data: dict[str, object],
+    tmp_path: Path,
+    publisher: Mock,
+) -> None:
+    org_a = _org_id(seed_data["org_a"])
+    org_b = _org_id(seed_data["org_b"])
+    test_settings.local_storage_path = str(tmp_path)
+    owner = await _login(client, "emp@acme.example.com")
+    admin = await _login(client, "admin@acme.example.com")
+    outsider = await _login(client, "admin@beacon.example.com")
+    await _upload(client, org_a, owner, PDF, _text_pdf())
+    original_delivery = _delivery(publisher)
+    path = f"/api/v1/organizations/{org_a}/ingestion/jobs/{original_delivery.job_id}"
+    other_path = f"/api/v1/organizations/{org_b}/ingestion/jobs/{original_delivery.job_id}"
+    for attempt in range(3):
+        delivery = _delivery(publisher)
+        assert delivery.attempts == attempt
+        await process_delivery(db_session, delivery, storage_path=tmp_path / "unavailable")
+    assert [call.kwargs["countdown"] for call in publisher.call_args_list] == [0, 2, 4]
+    result = (await client.get(path, headers=admin)).json()
+    assert result["status"] == "failed" and result["attempts"] == 3
+    assert result["failure_code"] == "ORIGINAL_UNAVAILABLE" and result["can_retry"]
+    assert str(tmp_path) not in result["failure_message"]
+    assert len(list(tmp_path.iterdir())) == 1
+    assert (await client.get(path, headers=owner)).status_code == 403
+    assert (await client.post(f"{path}/retry", headers=owner)).status_code == 403
+    assert (await client.get(path, headers=outsider)).status_code == 404
+    assert (await client.post(f"{other_path}/retry", headers=outsider)).status_code == 404
+    assert (await client.post(f"{path}/retry", headers=admin)).status_code == 202
+    retried = _delivery(publisher)
+    assert retried.generation == original_delivery.generation + 1 and retried.attempts == 0
+    await process_delivery(db_session, original_delivery, storage_path=tmp_path)
+    assert (await client.get(path, headers=admin)).json()["status"] == "queued"
+    await process_delivery(db_session, retried, storage_path=tmp_path)
+    assert (await client.get(path, headers=admin)).json()["status"] == "succeeded"
+    audit = await db_session.scalar(
+        select(AuditEvent).where(AuditEvent.event_type == "document.extraction_retried")
+    )
+    assert audit is not None and audit.target_id == str(retried.job_id)
+
+
+async def test_broker_failure_and_ocr_only_document_have_safe_distinct_outcomes(
+    client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    test_settings: Settings,
+    seed_data: dict[str, object],
+    tmp_path: Path,
+    publisher: Mock,
+) -> None:
+    org_id = _org_id(seed_data["org_a"])
+    test_settings.local_storage_path = str(tmp_path)
+    owner = await _login(client, "emp@acme.example.com")
+    admin = await _login(client, "admin@acme.example.com")
+    publisher.side_effect = OperationalError("private broker address and credentials")
+    await _upload(client, org_id, owner, PDF, _pdf())
+    queued = _delivery(publisher)
+    path = f"/api/v1/organizations/{org_id}/ingestion/jobs/{queued.job_id}"
+    unavailable = (await client.get(path, headers=admin)).json()
+    assert unavailable["status"] == "failed" and unavailable["can_retry"]
+    assert unavailable["failure_code"] == "QUEUE_UNAVAILABLE"
+    assert "credentials" not in unavailable["failure_message"]
+    assert (await client.post(f"{path}/retry", headers=admin)).status_code == 503
+
+    publisher.side_effect = None
+    assert (await client.post(f"{path}/retry", headers=admin)).status_code == 202
+    await process_delivery(db_session, _delivery(publisher), storage_path=tmp_path)
+    failed = (await client.get(path, headers=admin)).json()
+    assert failed["failure_code"] == "OCR_REQUIRED" and not failed["can_retry"]
+    assert failed["attempts"] == 1 and failed["status"] == "failed"
+    assert (await client.post(f"{path}/retry", headers=admin)).status_code == 409
+    assert len(list(tmp_path.iterdir())) == 1
+
+
+async def test_existing_upload_and_stalled_dispatch_can_be_recovered(
+    client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    test_settings: Settings,
+    seed_data: dict[str, object],
+    tmp_path: Path,
+    publisher: Mock,
+) -> None:
+    org_id = _org_id(seed_data["org_a"])
+    test_settings.local_storage_path = str(tmp_path)
+    owner = await _login(client, "emp@acme.example.com")
+    admin = await _login(client, "admin@acme.example.com")
+    document_id = await _upload(client, org_id, owner, DOCX, _docx())
+    job = await db_session.get(ProcessingJob, _delivery(publisher).job_id)
+    doc = await db_session.get(Document, document_id)
+    assert job is not None and doc is not None
+    await db_session.delete(job)
+    doc.status = "uploaded"
+    await db_session.commit()
+
+    jobs_path = f"/api/v1/organizations/{org_id}/ingestion/jobs"
+    request = {"document_id": str(document_id)}
+    assert (await client.post(jobs_path, headers=owner, json=request)).status_code == 403
+    response = await client.post(jobs_path, headers=admin, json=request)
+    assert response.status_code == 202
+    job_id = uuid.UUID(response.json()["id"])
+    assert (await client.post(jobs_path, headers=admin, json=request)).json() == response.json()
+    assert publisher.call_count == 2
+
+    interrupted = await db_session.get(ProcessingJob, job_id)
+    assert interrupted is not None
+    interrupted.status = JobStatus.QUEUED
+    interrupted.dispatched_at = None
+    interrupted.updated_at = utcnow() - 2 * DISPATCH_GRACE
+    await db_session.commit()
+    failure = await client.get(jobs_path, headers=admin, params={"status": "failed"})
+    assert failure.json()["items"][0]["failure_code"] == "QUEUE_UNCONFIRMED"
+    assert (await client.post(f"{jobs_path}/{job_id}/retry", headers=admin)).status_code == 202
+
+    delivery = _delivery(publisher)
+    claimed = await db_session.get(ProcessingJob, job_id, populate_existing=True)
+    assert claimed is not None
+    claimed.status = JobStatus.PROCESSING
+    claimed.attempts = 1
+    await db_session.commit()
+    wait = await process_delivery(db_session, delivery, storage_path=tmp_path)
+    assert wait is not None and wait > 0
+
+    claimed = await db_session.get(ProcessingJob, job_id, populate_existing=True)
+    assert claimed is not None
+    claimed.updated_at = utcnow() - 2 * WORKER_LEASE
+    await db_session.commit()
+    await process_delivery(db_session, delivery, storage_path=tmp_path)
+    recovered = _delivery(publisher)
+    assert recovered.generation == delivery.generation and recovered.attempts == 1
+    await process_delivery(db_session, recovered, storage_path=tmp_path)
+    result = (await client.get(f"{jobs_path}/{job_id}", headers=admin)).json()
+    assert result["status"] == "succeeded" and result["attempts"] == 2

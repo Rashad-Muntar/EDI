@@ -18,6 +18,11 @@ from app.modules.auth.service import AuthContext
 from app.modules.documents.models.document import Document, DocumentPermission, DocumentStatus
 from app.modules.documents.models.validation import validate_document
 from app.modules.documents.storage import OriginalFileStorage
+from app.modules.ingestion.service import (
+    add_extraction_job,
+    discard_document_ingestion,
+    dispatch_job,
+)
 from app.modules.organizations.models import Organization, OrganizationMembership
 from app.modules.users.models import User
 
@@ -77,9 +82,11 @@ async def upload_document(
                 content_type=content_type,
                 size_bytes=size,
                 storage_key=storage_key,
+                status=DocumentStatus.QUEUED,
             )
         )
         await db.flush()
+        delivery = add_extraction_job(db, org_id=org_id, document_id=document_id)
         committing = True
         await db.commit()
     except BaseException as exc:
@@ -97,6 +104,7 @@ async def upload_document(
             ) from exc
         raise
 
+    await dispatch_job(db, delivery)
     return document_id
 
 
@@ -263,6 +271,7 @@ async def delete_document(
         document.original_filename = None
         document.content_type = None
         document.size_bytes = None
+        await discard_document_ingestion(db, org_id=org_id, document_id=document_id)
         await db.execute(
             delete(DocumentPermission).where(
                 DocumentPermission.organization_id == org_id,

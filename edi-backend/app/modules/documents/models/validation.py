@@ -124,6 +124,29 @@ class _WordDocument:
             raise ValueError("Missing Word document body")
 
 
+def docx_document_part(archive: ZipFile) -> str:
+    relationships = _package_xml(archive, "_rels/.rels")
+    main_parts = [
+        unquote(rel.attrib["Target"]).removeprefix("/")
+        for rel in relationships.findall(f"{{{_RELATIONSHIPS_NS}}}Relationship")
+        if rel.get("Type") in _OFFICE_RELATIONSHIPS and rel.get("TargetMode") != "External"
+    ]
+    if len(main_parts) != 1:
+        raise ValueError("Missing or ambiguous Word document part")
+    main = main_parts[0]
+    if any(part in {"", ".", ".."} for part in main.split("/")) or "\\" in main:
+        raise ValueError("Invalid Word document part")
+
+    content_types = _package_xml(archive, "[Content_Types].xml")
+    if not any(
+        unquote(part.get("PartName", "")) == f"/{main}"
+        and part.get("ContentType") == _DOCX_MAIN
+        for part in content_types.findall(f"{{{_CONTENT_TYPES_NS}}}Override")
+    ):
+        raise ValueError("Missing DOCX content type")
+    return main
+
+
 def _validate_docx(file: BinaryIO) -> None:
     if file.read(4) != b"PK\x03\x04":
         raise ValueError("Missing DOCX ZIP signature")
@@ -140,28 +163,8 @@ def _validate_docx(file: BinaryIO) -> None:
         ):
             raise ValueError("Unsupported DOCX archive")
 
-        relationships = _package_xml(archive, "_rels/.rels")
-        main_parts = [
-            unquote(rel.attrib["Target"]).removeprefix("/")
-            for rel in relationships.findall(f"{{{_RELATIONSHIPS_NS}}}Relationship")
-            if rel.get("Type") in _OFFICE_RELATIONSHIPS and rel.get("TargetMode") != "External"
-        ]
-        if len(main_parts) != 1:
-            raise ValueError("Missing or ambiguous Word document part")
-        main = main_parts[0]
-        if any(part in {"", ".", ".."} for part in main.split("/")) or "\\" in main:
-            raise ValueError("Invalid Word document part")
-
-        content_types = _package_xml(archive, "[Content_Types].xml")
-        if not any(
-            unquote(part.get("PartName", "")) == f"/{main}"
-            and part.get("ContentType") == _DOCX_MAIN
-            for part in content_types.findall(f"{{{_CONTENT_TYPES_NS}}}Override")
-        ):
-            raise ValueError("Missing DOCX content type")
-
         parser = ElementTree.XMLParser(target=_WordDocument())
-        with archive.open(main) as document:
+        with archive.open(docx_document_part(archive)) as document:
             while chunk := document.read(64 * 1024):
                 parser.feed(chunk)
         parser.close()

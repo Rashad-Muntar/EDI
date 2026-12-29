@@ -54,6 +54,8 @@ def test_alembic_upgrade_downgrade_upgrade_cycle(tmp_path: Path) -> None:
             "organization_invitations",
             "documents",
             "document_permissions",
+            "processing_jobs",
+            "extracted_pages",
             "auth_sessions",
             "audit_events",
             "alembic_version",
@@ -74,6 +76,10 @@ def test_alembic_upgrade_downgrade_upgrade_cycle(tmp_path: Path) -> None:
         assert {tuple(key["constrained_columns"]) for key in foreign_keys} == {
             ("organization_id", "document_id"), ("organization_id", "user_id"),
         }
+        run_alembic("downgrade", "0005_document_permissions")
+        assert "processing_jobs" not in inspect(sync_engine).get_table_names()
+        assert "extracted_pages" not in inspect(sync_engine).get_table_names()
+
         run_alembic("downgrade", "0004_document_library")
         assert "document_permissions" not in inspect(sync_engine).get_table_names()
 

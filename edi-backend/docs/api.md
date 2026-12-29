@@ -66,7 +66,7 @@ curl --request POST \
   "http://localhost:8000/api/v1/organizations/$ORG_ID/documents?filename=handbook.pdf"
 ```
 
-A successful upload returns `201` with `{"id":"<document UUID>","status":"uploaded"}` after saving the original to the private `document_storage` Docker volume and its metadata to PostgreSQL. This milestone covers FR-017–021. Queueing and ingestion follow in a later milestone. Uploads start with a private access policy.
+A successful upload returns `201` with `{"id":"<document UUID>","status":"uploaded"}` after saving the original to the private `document_storage` Docker volume and committing its metadata and extraction job to PostgreSQL. Uploads start with a private access policy. The upload response acknowledges storage, and the library and jobs API show subsequent processing status.
 
 Unsupported types and mismatched extensions return `415`. Invalid filenames and malformed, unreadable, or empty documents return `422`. Files over the limit return `413`. DOCX archives are limited to 100 MiB when expanded, and package metadata XML parts are limited to 1 MiB each.
 
@@ -81,7 +81,7 @@ Unsupported types and mismatched extensions return `415`. Invalid filenames and 
 
 Originals are retained until authorized deletion. A deleted record retains the document, organization and uploader IDs, the upload and deletion timestamps, and the deleted status. The deletion audit event identifies the actor. File metadata is cleared on deletion, and the internal storage reference is cleared after the file has been removed. Deleted records and deletion audit events have no automatic expiry in this milestone.
 
-Ingestion and conversation history follow in later milestones. When those records exist, deletion must purge extracted text, chunks, and embeddings and hide or redact affected content and citations in saved answers.
+Deletion removes the extraction job and extracted text in the same transaction that revokes access. Future indexing and conversation paths must also purge chunks and embeddings and hide or redact affected content and citations in saved answers.
 
 ### Document permissions
 
@@ -92,3 +92,16 @@ An active Organization Admin of the owning organization can manage individual re
 - `DELETE /organizations/{org_id}/documents/{document_id}/permissions/{user_id}` revokes read access. Returns `204` when the member's grant is absent or successfully revoked.
 
 Changes to uploader ownership return `409`. Documents and recipient IDs outside the organization return `404`. A grant covers library visibility, metadata, and the original download. Grants are checked on each request, so revocation takes effect with an existing token. Grants require an active membership and are cleared when the document is deleted. Changes are audit logged. Future retrieval and citation paths must enforce the same content-access policy before returning document evidence.
+
+### Digital extraction jobs
+
+The Celery worker reads originals from the shared Docker volume. It extracts text from digital PDF pages and from the main Word document in DOCX files. PDF results retain their original page numbers. Jobs expose `queued`, `processing`, `succeeded`, and `failed`. A successful extraction leaves the document at `uploaded` until indexing is available. A PDF with no extractable text fails with `OCR_REQUIRED` until OCR is implemented.
+
+Only active Organization Admins of the owning organization can use the job endpoints.
+
+- `GET /organizations/{org_id}/ingestion/jobs` lists jobs with `status`, `limit`, and `offset`.
+- `GET /organizations/{org_id}/ingestion/jobs/{job_id}` returns status, attempts, retry eligibility, and a safe failure code and message.
+- `POST /organizations/{org_id}/ingestion/jobs` with `{"document_id":"<document UUID>"}` queues an existing upload that predates ingestion. It returns the job ID with `202`. A repeated request returns the existing job ID.
+- `POST /organizations/{org_id}/ingestion/jobs/{job_id}/retry` records and requeues an eligible failure. It returns `202` when dispatched, `409` when the job is ineligible, and `503` when the broker is unavailable.
+
+Transient original-file failures receive at most three attempts per run. A failed broker handoff or an interrupted job can be retried. Unconfirmed handoffs are eligible after one minute, confirmed queued jobs after fifteen minutes without a claim, and interrupted worker claims after 150 seconds. Malformed and OCR-only originals require an input or capability change. Failures preserve the original and job responses omit extracted text and storage paths.

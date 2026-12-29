@@ -4,7 +4,7 @@ import uuid
 from collections.abc import AsyncIterator
 from io import BytesIO
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 from zipfile import ZIP_DEFLATED, ZipFile
 
 import httpx
@@ -19,6 +19,12 @@ from app.db.models import AuditEvent, Document, DocumentPermission, Organization
 from app.modules.documents.models.document import DocumentStatus
 from app.modules.documents.models.validation import DOCX, PDF
 from app.modules.documents.storage import LocalOriginalFileStorage
+from app.worker.celery_app import celery_app
+
+
+@pytest.fixture(autouse=True)
+def mock_document_queue(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(celery_app, "send_task", Mock())
 
 
 def _pdf() -> bytes:
@@ -104,7 +110,7 @@ async def test_upload_stores_original_and_private_metadata(
     assert doc.organization_id == org_id and doc.uploader_id == uploader_id
     assert doc.original_filename == filename and doc.content_type == content_type
     assert doc.size_bytes == len(content) and doc.created_at is not None
-    assert doc.access_policy == "private" and doc.status == "uploaded"
+    assert doc.access_policy == "private" and doc.status == "queued"
     assert doc.storage_key != doc.id
     original, = tmp_path.iterdir()
     assert original.name == doc.storage_key.hex and original.read_bytes() == content
@@ -247,7 +253,7 @@ async def test_library_metadata_and_download_are_scoped_to_document_permissions(
     assert listing.json()["total"] == 1
     item, = listing.json()["items"]
     assert item["id"] == document_id
-    assert item["status"] == "uploaded"
+    assert item["status"] == "queued"
     assert item["original_filename"] == "Plan été.pdf"
     assert item["size_bytes"] == len(content)
     assert "storage_key" not in item
