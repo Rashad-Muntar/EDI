@@ -140,6 +140,17 @@ def document_content_scope(
     return (
         Document.organization_id == org_id,
         Document.status != DocumentStatus.DELETED,
+        select(OrganizationMembership.id)
+        .join(Organization, Organization.id == OrganizationMembership.organization_id)
+        .join(User, User.id == OrganizationMembership.user_id)
+        .where(
+            OrganizationMembership.organization_id == org_id,
+            OrganizationMembership.user_id == actor.user_id,
+            OrganizationMembership.is_active.is_(True),
+            Organization.is_active.is_(True),
+            User.is_active.is_(True),
+        )
+        .exists(),
         _owner_or_grantee(actor.user_id),
     )
 

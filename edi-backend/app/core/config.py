@@ -58,9 +58,8 @@ class Settings(BaseSettings):
     embedding_cache_path: str | None = None
     chunk_size_tokens: int = Field(default=192, ge=1, le=MAX_CHUNK_TOKENS)
     chunk_overlap_tokens: int = Field(default=32, ge=0)
-    llm_provider: Literal["fake", "ollama"] = "fake"
     ollama_base_url: str = "http://localhost:11434"
-    ollama_model: str = "llama3.2:3b"
+    ollama_model: Literal["llama3.2:3b"] = "llama3.2:3b"
 
     health_check_timeout_seconds: float = Field(default=2.0, gt=0.1, le=10.0)
 

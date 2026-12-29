@@ -28,4 +28,5 @@ This document tracks open-source dependencies, infrastructure images, and planne
 | Sentence Transformers 6.3.0 | Apache-2.0 | Local CPU embeddings |
 | PyTorch 2.16.0 | BSD-3-Clause | CPU wheels on Linux and Windows |
 | [all-MiniLM-L6-v2](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/tree/1110a243fdf4706b3f48f1d95db1a4f5529b4d41) | Apache-2.0 | Pinned 384-dimensional embedding model |
-| Ollama *(Phase 5, optional)* | MIT | Local LLM runner; verify each downloaded model's license (e.g., Llama Community License, Apache-2.0) before commercial use. |
+| Ollama | MIT | Local runner for grounded question answering |
+| [Llama 3.2 3B](https://ollama.com/library/llama3.2:3b) | [Llama 3.2 Community License](https://www.llama.com/llama3_2/license/) | Local evidence selection through Ollama |

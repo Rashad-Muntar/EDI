@@ -1,98 +1,17 @@
 from __future__ import annotations
 
-import os
-import uuid
-from collections.abc import AsyncGenerator
-
-import httpx
 import pytest
-from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
-from app.modules.documents.models.document import Document, DocumentStatus
-from app.modules.ingestion.extraction import PageText
-from app.modules.ingestion.indexing import (
-    INDEX_PROFILE,
-    IndexingError,
-    build_index,
-    get_embedding_provider,
-)
-from app.modules.ingestion.models import DocumentChunk, ExtractedPage
+from app.modules.documents.models.document import DocumentStatus
+from app.modules.ingestion.indexing import IndexingError
 from app.modules.retrieval import service as retrieval
+from tests.integration import search_fixtures
+from tests.integration.search_fixtures import (
+    add_indexed_document,
+    login_headers,
+)
 
-
-@pytest.fixture
-async def db_session() -> AsyncGenerator[AsyncSession, None]:
-    url = os.environ.get("EDI_SEARCH_TEST_DATABASE_URL")
-    if not url:
-        pytest.skip("EDI_SEARCH_TEST_DATABASE_URL must point to a migrated PostgreSQL test DB.")
-    engine = create_async_engine(url)
-    try:
-        async with engine.connect() as conn, conn.begin() as transaction:
-            async with AsyncSession(
-                bind=conn, expire_on_commit=False, join_transaction_mode="create_savepoint"
-            ) as session:
-                yield session
-            await transaction.rollback()
-    finally:
-        await engine.dispose()
-
-
-async def _login(client: httpx.AsyncClient, email: str, password: str) -> dict[str, str]:
-    response = await client.post("/api/v1/auth/login", json={"email": email, "password": password})
-    assert response.status_code == 200, response.text
-    return {"Authorization": f"Bearer {response.json()['access_token']}"}
-
-
-async def _add_indexed_document(
-    db: AsyncSession,
-    *,
-    org_id: uuid.UUID,
-    uploader_id: uuid.UUID,
-    name: str,
-    passage: str,
-    status: DocumentStatus = DocumentStatus.INDEXED,
-) -> uuid.UUID:
-    document_id = uuid.uuid4()
-    source = PageText(7, passage)
-    [chunk] = build_index([source], provider=get_embedding_provider(), size=192, overlap=32)
-    model, revision, dimensions = INDEX_PROFILE
-    db.add(
-        Document(
-            id=document_id,
-            organization_id=org_id,
-            uploader_id=uploader_id,
-            original_filename=name,
-            status=status,
-        )
-    )
-    await db.flush()
-    db.add(
-        ExtractedPage(
-            organization_id=org_id,
-            document_id=document_id,
-            position=1,
-            page_number=source.page_number,
-            text=source.text,
-        )
-    )
-    await db.flush()
-    db.add(
-        DocumentChunk(
-            organization_id=org_id,
-            document_id=document_id,
-            position=1,
-            source_position=chunk.source.page_position,
-            source_start=chunk.source.start,
-            source_end=chunk.source.end,
-            text=chunk.source.text,
-            embedding=chunk.embedding,
-            embedding_model=model,
-            embedding_revision=revision,
-            embedding_dimensions=dimensions,
-        )
-    )
-    await db.commit()
-    return document_id
+db_session = search_fixtures.postgres_search_session
 
 
 @pytest.mark.parametrize("mode", ["keyword", "semantic", "hybrid"])
@@ -105,16 +24,16 @@ async def test_search_modes_isolate_tenants_and_apply_live_permissions(
     multi_id = seed_data["multi_user"].id
     password = seed_data["password"]
     passage = "The hailstorm damaged the insured roof."
-    owned = await _add_indexed_document(
+    owned = await add_indexed_document(
         db_session, org_id=org_a, uploader_id=employee_id, name="owned.pdf", passage=passage
     )
-    shared = await _add_indexed_document(
+    shared = await add_indexed_document(
         db_session, org_id=org_a, uploader_id=admin_id, name="shared.pdf", passage=passage
     )
-    foreign = await _add_indexed_document(
+    foreign = await add_indexed_document(
         db_session, org_id=org_b, uploader_id=multi_id, name="foreign.pdf", passage=passage
     )
-    await _add_indexed_document(
+    await add_indexed_document(
         db_session,
         org_id=org_a,
         uploader_id=employee_id,
@@ -122,7 +41,7 @@ async def test_search_modes_isolate_tenants_and_apply_live_permissions(
         passage=passage,
         status=DocumentStatus.QUEUED,
     )
-    await _add_indexed_document(
+    await add_indexed_document(
         db_session,
         org_id=org_a,
         uploader_id=employee_id,
@@ -131,10 +50,10 @@ async def test_search_modes_isolate_tenants_and_apply_live_permissions(
         status=DocumentStatus.DELETED,
     )
 
-    admin = await _login(client, "admin@acme.example.com", password)
-    employee = await _login(client, "emp@acme.example.com", password)
-    multi = await _login(client, "multi@both.example.com", password)
-    super_admin = await _login(client, "super@platform.example.com", password)
+    admin = await login_headers(client, "admin@acme.example.com", password)
+    employee = await login_headers(client, "emp@acme.example.com", password)
+    multi = await login_headers(client, "multi@both.example.com", password)
+    super_admin = await login_headers(client, "super@platform.example.com", password)
     org_a_path = f"/api/v1/organizations/{org_a}"
     org_b_path = f"/api/v1/organizations/{org_b}"
     payload = {"query": "hailstorm", "mode": mode, "limit": 2}
@@ -182,28 +101,28 @@ async def test_search_combines_lexical_and_semantic_passages(client, db_session,
     org_id = seed_data["org_a"].id
     user_id = seed_data["acme_employee"].id
     password = seed_data["password"]
-    lexical = await _add_indexed_document(
+    lexical = await add_indexed_document(
         db_session,
         org_id=org_id,
         uploader_id=user_id,
         name="glossary.pdf",
         passage="Glossary: hail means frozen rain, also called ice pellets.",
     )
-    semantic = await _add_indexed_document(
+    semantic = await add_indexed_document(
         db_session,
         org_id=org_id,
         uploader_id=user_id,
         name="roof-coverage.pdf",
         passage="The home insurance policy pays to replace rooftop tiles damaged by a storm.",
     )
-    await _add_indexed_document(
+    await add_indexed_document(
         db_session,
         org_id=org_id,
         uploader_id=user_id,
         name="flowers.pdf",
         passage="Plant daffodil bulbs in sandy soil during autumn.",
     )
-    employee = await _login(client, "emp@acme.example.com", password)
+    employee = await login_headers(client, "emp@acme.example.com", password)
     url = f"/api/v1/organizations/{org_id}/search"
 
     async def ids(**payload) -> list[str]:
@@ -219,7 +138,7 @@ async def test_search_combines_lexical_and_semantic_passages(client, db_session,
 
 
 async def test_search_validation_and_safe_embedding_failure(client, seed_data, monkeypatch) -> None:
-    employee = await _login(client, "emp@acme.example.com", seed_data["password"])
+    employee = await login_headers(client, "emp@acme.example.com", seed_data["password"])
     url = f"/api/v1/organizations/{seed_data['org_a'].id}/search"
     for payload in (
         {"query": " "},

@@ -122,3 +122,15 @@ An active organization member can search indexed documents they uploaded or curr
 An invalid query returns `422`. A local embedding problem returns `503` with `SEARCH_EMBEDDING_UNAVAILABLE`. An unavailable database search index returns `503` with `SEARCH_INDEX_UNAVAILABLE`. Keyword mode works without the embedding runtime.
 
 To run the search integration checks, set `EDI_SEARCH_TEST_DATABASE_URL` to an isolated PostgreSQL test database migrated to Alembic `head`, make the pinned model available in the local cache, and run `uv run pytest tests/integration/test_search_api.py`.
+
+### Grounded questions
+
+`POST /organizations/{org_id}/questions` accepts `{"question":"What is the roof damage deductible?"}`. Questions can use up to 512 characters and must fit the search embedding model's token limit. The API runs hybrid search against indexed content the caller can read. It sends a bounded set of numbered excerpts to local Ollama with `llama3.2:3b` and resolves the model's selected IDs to exact source text. It checks current permissions and source content again before responding.
+
+The response has `status`, `answer_type`, `answer`, and `citations`. An `answered` response uses `answer_type: "ai_selected_evidence"`. The model selects the evidence, and the answer consists of verified verbatim quotes. Each citation identifies the document, filename, chunk, source position, and page number when available. Its `source_start` and `source_end` are zero-based offsets into the extracted source with an exclusive end. DOCX text without pagination has `page_number: null`.
+
+If current evidence is insufficient or the model's selections fail verification, the endpoint returns `200` with `status: "insufficient_evidence"` and an empty `citations` array. An unavailable Ollama service or model returns `503` with `ANSWER_MODEL_UNAVAILABLE`. Question requests do not create a conversation record.
+
+For a local Ollama install, run `ollama pull llama3.2:3b` and point `OLLAMA_BASE_URL` to the running server. With the existing Compose `llm` profile, run `docker compose --profile llm up -d ollama` and then `docker compose --profile llm exec ollama ollama pull llama3.2:3b`. The example configuration already points the API container to the Compose service.
+
+To run the question integration checks, use the isolated PostgreSQL database and embedding cache described under document search. Set `EDI_TEST_OLLAMA_URL` to the running local Ollama URL to include the real-model test, then run `uv run pytest tests/integration/test_knowledge_api.py`.

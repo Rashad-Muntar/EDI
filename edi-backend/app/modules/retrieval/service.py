@@ -3,7 +3,17 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-from sqlalchemy import ColumnElement, Select, and_, func, literal_column, select, text, union_all
+from sqlalchemy import (
+    ColumnElement,
+    Select,
+    and_,
+    func,
+    literal_column,
+    select,
+    text,
+    tuple_,
+    union_all,
+)
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
@@ -80,6 +90,21 @@ def _search_statement(
         .subquery()
     )
     return (
+        _source_hits()
+        .join(
+            top_hits,
+            and_(
+                chunk.document_id == top_hits.c.document_id, chunk.position == top_hits.c.position
+            ),
+        )
+        .where(chunk.organization_id == org_id)
+        .order_by(top_hits.c.score.desc(), top_hits.c.document_id, top_hits.c.position)
+    )
+
+
+def _source_hits() -> Select[uuid.UUID, str | None, int, int, int | None, int, int, str]:
+    chunk = DocumentChunk
+    return (
         select(
             chunk.document_id,
             Document.original_filename.label("filename"),
@@ -90,15 +115,7 @@ def _search_statement(
             chunk.source_end,
             chunk.text.label("passage"),
         )
-        .select_from(top_hits)
-        .join(
-            chunk,
-            and_(
-                chunk.organization_id == org_id,
-                chunk.document_id == top_hits.c.document_id,
-                chunk.position == top_hits.c.position,
-            ),
-        )
+        .select_from(chunk)
         .join(
             Document,
             and_(
@@ -113,8 +130,32 @@ def _search_statement(
                 ExtractedPage.position == chunk.source_position,
             ),
         )
-        .order_by(top_hits.c.score.desc(), top_hits.c.document_id, top_hits.c.position)
     )
+
+
+async def search_hits_are_current(
+    db: AsyncSession, *, actor: AuthContext, org_id: uuid.UUID, hits: list[SearchHit]
+) -> bool:
+    """Check that evidence still matches the readable, current index after inference."""
+    scope = document_content_scope(actor, org_id)
+    expected = {(hit.document_id, hit.chunk_position): hit for hit in hits}
+    statement = _source_hits().where(
+        DocumentChunk.organization_id == org_id,
+        Document.status == DocumentStatus.INDEXED,
+        tuple_(DocumentChunk.document_id, DocumentChunk.position).in_(list(expected)),
+        *scope,
+    )
+    try:
+        rows = await db.execute(statement)
+    except SQLAlchemyError:
+        raise DependencyUnavailableError(
+            "The document search index is unavailable.", code="SEARCH_INDEX_UNAVAILABLE"
+        ) from None
+    current = {
+        (row.document_id, row.chunk_position): SearchHit.model_validate(row)
+        for row in rows.mappings()
+    }
+    return current == expected
 
 
 async def search_documents(
