@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import uuid
+from datetime import datetime
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
@@ -23,6 +24,7 @@ class SearchHit(BaseModel):
     source_start: int
     source_end: int
     passage: str
+    document_updated_at: datetime = Field(exclude=True)
 
 
 class SearchResponse(BaseModel):

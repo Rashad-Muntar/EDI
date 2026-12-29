@@ -14,7 +14,7 @@ from app.core.logging import get_logger
 from app.db.base import utcnow
 from app.modules.audit.service import record_audit_event
 from app.modules.auth.schemas import MembershipSummary
-from app.modules.auth.service import AuthContext
+from app.modules.auth.service import AuthContext, active_membership
 from app.modules.documents.models.document import Document, DocumentPermission, DocumentStatus
 from app.modules.documents.models.validation import validate_document
 from app.modules.documents.storage import OriginalFileStorage
@@ -140,17 +140,7 @@ def document_content_scope(
     return (
         Document.organization_id == org_id,
         Document.status != DocumentStatus.DELETED,
-        select(OrganizationMembership.id)
-        .join(Organization, Organization.id == OrganizationMembership.organization_id)
-        .join(User, User.id == OrganizationMembership.user_id)
-        .where(
-            OrganizationMembership.organization_id == org_id,
-            OrganizationMembership.user_id == actor.user_id,
-            OrganizationMembership.is_active.is_(True),
-            Organization.is_active.is_(True),
-            User.is_active.is_(True),
-        )
-        .exists(),
+        active_membership(actor.user_id, org_id),
         _owner_or_grantee(actor.user_id),
     )
 

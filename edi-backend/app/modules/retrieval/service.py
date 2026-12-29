@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import uuid
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import (
@@ -28,6 +29,7 @@ from app.modules.retrieval.schemas import SearchHit, SearchRequest
 
 RRF_RANK_CONSTANT = 60
 HYBRID_CANDIDATE_MULTIPLIER = 4
+type SourceKey = tuple[uuid.UUID, int]
 
 
 def _rank_candidates(candidates: Select[Any], *, descending: bool) -> Select[Any]:
@@ -46,7 +48,7 @@ def _search_statement(
     org_id: uuid.UUID,
     request: SearchRequest,
     vector: list[float] | None,
-) -> Select[uuid.UUID, str | None, int, int, int | None, int, int, str]:
+) -> Select[uuid.UUID, str | None, int, int, int | None, int, int, str, datetime]:
     chunk = DocumentChunk
     # Apply the content ACL inside each candidate query, before limits or fusion.
     candidates = (
@@ -102,7 +104,7 @@ def _search_statement(
     )
 
 
-def _source_hits() -> Select[uuid.UUID, str | None, int, int, int | None, int, int, str]:
+def _source_hits() -> Select[uuid.UUID, str | None, int, int, int | None, int, int, str, datetime]:
     chunk = DocumentChunk
     return (
         select(
@@ -114,6 +116,7 @@ def _source_hits() -> Select[uuid.UUID, str | None, int, int, int | None, int, i
             chunk.source_start,
             chunk.source_end,
             chunk.text.label("passage"),
+            Document.updated_at.label("document_updated_at"),
         )
         .select_from(chunk)
         .join(
@@ -133,16 +136,17 @@ def _source_hits() -> Select[uuid.UUID, str | None, int, int, int | None, int, i
     )
 
 
-async def search_hits_are_current(
-    db: AsyncSession, *, actor: AuthContext, org_id: uuid.UUID, hits: list[SearchHit]
-) -> bool:
-    """Check that evidence still matches the readable, current index after inference."""
+async def load_readable_search_hits(
+    db: AsyncSession, *, actor: AuthContext, org_id: uuid.UUID, keys: list[SourceKey]
+) -> dict[SourceKey, SearchHit]:
+    """Resolve source references against the current index and document permissions."""
     scope = document_content_scope(actor, org_id)
-    expected = {(hit.document_id, hit.chunk_position): hit for hit in hits}
+    if not keys:
+        return {}
     statement = _source_hits().where(
         DocumentChunk.organization_id == org_id,
         Document.status == DocumentStatus.INDEXED,
-        tuple_(DocumentChunk.document_id, DocumentChunk.position).in_(list(expected)),
+        tuple_(DocumentChunk.document_id, DocumentChunk.position).in_(keys),
         *scope,
     )
     try:
@@ -151,11 +155,10 @@ async def search_hits_are_current(
         raise DependencyUnavailableError(
             "The document search index is unavailable.", code="SEARCH_INDEX_UNAVAILABLE"
         ) from None
-    current = {
+    return {
         (row.document_id, row.chunk_position): SearchHit.model_validate(row)
         for row in rows.mappings()
     }
-    return current == expected
 
 
 async def search_documents(

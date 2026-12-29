@@ -38,6 +38,9 @@ async def test_schema_creates_all_tables() -> None:
             "processing_jobs",
             "extracted_pages",
             "document_chunks",
+            "conversations",
+            "conversation_turns",
+            "message_evidence",
             "auth_sessions",
             "audit_events",
         }

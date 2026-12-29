@@ -81,7 +81,7 @@ Unsupported types and mismatched extensions return `415`. Invalid filenames and 
 
 Originals are retained until authorized deletion. A deleted record retains the document, organization and uploader IDs, the upload and deletion timestamps, and the deleted status. The deletion audit event identifies the actor. File metadata is cleared on deletion, and the internal storage reference is cleared after the file has been removed. Deleted records and deletion audit events have no automatic expiry in this milestone.
 
-Deletion removes the ingestion job, extracted text, chunks, and embeddings in the same transaction that revokes access. Future conversation paths must hide or redact affected content and citations in saved answers.
+Deletion removes the ingestion job, extracted text, chunks, and embeddings in the same transaction that revokes access. It also hides saved responses that depend on the deleted document. The owner's question remains in conversation history.
 
 ### Document permissions
 
@@ -134,3 +134,16 @@ If current evidence is insufficient or the model's selections fail verification,
 For a local Ollama install, run `ollama pull llama3.2:3b` and point `OLLAMA_BASE_URL` to the running server. With the existing Compose `llm` profile, run `docker compose --profile llm up -d ollama` and then `docker compose --profile llm exec ollama ollama pull llama3.2:3b`. The example configuration already points the API container to the Compose service.
 
 To run the question integration checks, use the isolated PostgreSQL database and embedding cache described under document search. Set `EDI_TEST_OLLAMA_URL` to the running local Ollama URL to include the real-model test, then run `uv run pytest tests/integration/test_knowledge_api.py`.
+
+### Conversation history
+
+- `POST /organizations/{org_id}/conversations` creates a private conversation and returns its `id` and `created_at` with `201`.
+- `GET /organizations/{org_id}/conversations` lists conversations owned by the caller in that organization, newest first.
+- `POST /organizations/{org_id}/conversations/{conversation_id}/questions` accepts the same `question` body as the standalone question endpoint and saves a turn. It returns the turn `id`, `question`, `created_at`, and `response` with `201`. Each question uses fresh retrieval.
+- `GET /organizations/{org_id}/conversations/{conversation_id}` returns the conversation ID, creation time, and saved turns in `items`, newest first. Both list endpoints take `limit` (default 20, maximum 50) and `offset` (default 0).
+
+History has no automatic expiry. Only the owner can view or append to a conversation, and they must still be an active member of its organization. A guessed conversation ID, including one from a different organization the caller belongs to, returns `404`.
+
+Saved responses retain evidence references and a snapshot fingerprint. History reconstructs quoted text only from currently readable chunks that match those references. If any source used for an answer is revoked, deleted, or changed, the turn still returns the question and `response: null`, with no answer text or citations. A new grant can restore a response when all sources still match. A saved abstention retains its `insufficient_evidence` response.
+
+Run `uv run pytest tests/integration/test_conversation_history.py` with the PostgreSQL test database and embedding cache described under document search.

@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 import uuid
+from dataclasses import dataclass
 from itertools import islice
 from time import perf_counter
 
@@ -13,7 +14,7 @@ from app.modules.auth.service import AuthContext
 from app.modules.knowledge.model import AnswerModel
 from app.modules.knowledge.schemas import Citation, QuestionResponse
 from app.modules.retrieval.schemas import SearchHit, SearchRequest
-from app.modules.retrieval.service import search_documents, search_hits_are_current
+from app.modules.retrieval.service import load_readable_search_hits, search_documents
 
 EVIDENCE_LIMIT = 4
 EXCERPT_LIMIT = 800
@@ -23,11 +24,25 @@ SOURCE_SENTENCE = re.compile(r"\S.*?(?:[.!?](?=\s|$)|$)", re.MULTILINE)
 logger = get_logger(__name__)
 
 
-def _insufficient_evidence() -> QuestionResponse:
+@dataclass(frozen=True)
+class GroundedAnswer:
+    response: QuestionResponse
+    sources: tuple[SearchHit, ...] = ()
+
+
+def insufficient_evidence() -> QuestionResponse:
     return QuestionResponse(
         status="insufficient_evidence",
         answer="I don't have enough accessible document evidence to answer this question.",
         citations=[],
+    )
+
+
+def cited_answer(citations: list[Citation]) -> QuestionResponse:
+    return QuestionResponse(
+        status="answered",
+        answer="\n\n".join(citation.quote for citation in citations),
+        citations=citations,
     )
 
 
@@ -79,7 +94,7 @@ def _model_evidence(
 
 async def answer_question(
     db: AsyncSession, *, actor: AuthContext, org_id: uuid.UUID, question: str, model: AnswerModel
-) -> QuestionResponse:
+) -> GroundedAnswer:
     started = perf_counter()
     try:
         hits = await search_documents(
@@ -91,11 +106,11 @@ async def answer_question(
     finally:
         logger.info("question_retrieval", duration_ms=round((perf_counter() - started) * 1000, 2))
     if not hits:
-        return _insufficient_evidence()
+        return GroundedAnswer(insufficient_evidence())
 
     input_json, candidates, evidence = _model_evidence(question, hits)
     if not evidence:
-        return _insufficient_evidence()
+        return GroundedAnswer(insufficient_evidence())
 
     # Permissions and indexed content may change while the model is running.
     await db.rollback()
@@ -105,13 +120,11 @@ async def answer_question(
     finally:
         logger.info("question_generation", duration_ms=round((perf_counter() - started) * 1000, 2))
     if not selections or any(not 1 <= selected <= len(candidates) for selected in selections):
-        return _insufficient_evidence()
-    if not await search_hits_are_current(db, actor=actor, org_id=org_id, hits=evidence):
-        return _insufficient_evidence()
+        return GroundedAnswer(insufficient_evidence())
+    expected = {(hit.document_id, hit.chunk_position): hit for hit in evidence}
+    current = await load_readable_search_hits(db, actor=actor, org_id=org_id, keys=list(expected))
+    if current != expected:
+        return GroundedAnswer(insufficient_evidence())
 
     citations = [candidates[selected - 1] for selected in dict.fromkeys(selections)]
-    return QuestionResponse(
-        status="answered",
-        answer="\n\n".join(citation.quote for citation in citations),
-        citations=citations,
-    )
+    return GroundedAnswer(cited_answer(citations), tuple(evidence))

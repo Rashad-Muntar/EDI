@@ -66,6 +66,9 @@ def test_alembic_upgrade_downgrade_upgrade_cycle(tmp_path: Path) -> None:
             "processing_jobs",
             "extracted_pages",
             "document_chunks",
+            "conversations",
+            "conversation_turns",
+            "message_evidence",
             "auth_sessions",
             "audit_events",
             "alembic_version",
@@ -90,6 +93,12 @@ def test_alembic_upgrade_downgrade_upgrade_cycle(tmp_path: Path) -> None:
         assert inspect(sync_engine).get_foreign_keys("document_chunks")[0]["referred_table"] == (
             "extracted_pages"
         )
+        assert {
+            tuple(key["constrained_columns"])
+            for key in inspect(sync_engine).get_foreign_keys("message_evidence")
+        } == {("organization_id", "turn_id"), ("organization_id", "document_id")}
+        run_alembic("downgrade", "0007_document_index")
+        assert "conversations" not in inspect(sync_engine).get_table_names()
         run_alembic("downgrade", "0006_digital_ingestion")
         assert "document_chunks" not in inspect(sync_engine).get_table_names()
         run_alembic("downgrade", "0005_document_permissions")

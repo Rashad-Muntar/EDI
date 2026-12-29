@@ -4,7 +4,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import ColumnElement, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -34,6 +34,22 @@ def ensure_utc(dt: datetime) -> datetime:
 
 def normalize_email(email: str) -> str:
     return email.strip().lower()
+
+
+def active_membership(user_id: uuid.UUID, org_id: uuid.UUID) -> ColumnElement[bool]:
+    return (
+        select(OrganizationMembership.id)
+        .join(Organization, Organization.id == OrganizationMembership.organization_id)
+        .join(User, User.id == OrganizationMembership.user_id)
+        .where(
+            OrganizationMembership.organization_id == org_id,
+            OrganizationMembership.user_id == user_id,
+            OrganizationMembership.is_active.is_(True),
+            Organization.is_active.is_(True),
+            User.is_active.is_(True),
+        )
+        .exists()
+    )
 
 
 @dataclass(frozen=True)
