@@ -11,11 +11,11 @@ import httpx
 import pytest
 from pypdf import PdfWriter
 from sqlalchemy import select
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
-from app.db.models import AuditEvent, Document, Organization, User
+from app.db.models import AuditEvent, Document, DocumentPermission, Organization, User
 from app.modules.documents.models.document import DocumentStatus
 from app.modules.documents.models.validation import DOCX, PDF
 from app.modules.documents.storage import LocalOriginalFileStorage
@@ -366,3 +366,142 @@ async def test_file_cleanup_can_retry_after_access_is_revoked(
     assert (await client.get(detail_path, headers=owner)).json()["status"] == "deleted"
     assert (await client.delete(detail_path, headers=owner)).status_code == 204
     assert not original.exists()
+
+
+async def test_read_grant_is_audited_and_revocation_takes_effect_with_the_same_token(
+    client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    test_settings: Settings,
+    seed_data: dict[str, object],
+    tmp_path: Path,
+) -> None:
+    org_id = _org_id(seed_data["org_a"])
+    recipient = seed_data["multi_user"]
+    owner_user = seed_data["acme_employee"]
+    assert isinstance(recipient, User) and isinstance(owner_user, User)
+    recipient_id, owner_id = recipient.id, owner_user.id
+    path = f"/api/v1/organizations/{org_id}/documents"
+    test_settings.local_storage_path = str(tmp_path)
+    owner = await _login(client, "emp@acme.example.com")
+    reader = await _login(client, "multi@both.example.com")
+    admin = await _login(client, "admin@acme.example.com")
+    content = _pdf()
+    document_id = await _library_upload(client, path, owner, content)
+    detail_path = f"{path}/{document_id}"
+    permissions = f"{detail_path}/permissions"
+    grant_path = f"{permissions}/{recipient_id}"
+
+    assert (await client.get(detail_path, headers=reader)).status_code == 404
+    assert (await client.get(f"{detail_path}/download", headers=reader)).status_code == 404
+    assert (await client.get(path, headers=reader)).json()["items"] == []
+    assert (await client.put(f"{permissions}/{owner_id}", headers=admin)).status_code == 409
+
+    assert (await client.put(grant_path, headers=admin)).status_code == 204
+    assert (await client.put(grant_path, headers=admin)).status_code == 204
+    listed = await client.get(permissions, headers=admin, params={"limit": 1})
+    assert listed.json() == {"user_ids": [str(recipient_id)], "total": 1, "limit": 1, "offset": 0}
+    assert listed.headers["Cache-Control"] == "private, no-store"
+    document = await client.get(detail_path, headers=reader)
+    assert document.status_code == 200
+    assert (await client.get(path, headers=reader)).json()["items"] == [document.json()]
+    download = await client.get(f"{detail_path}/download", headers=reader)
+    assert download.status_code == 200 and download.content == content
+    assert (await client.delete(detail_path, headers=reader)).status_code == 404
+    assert (await client.get(permissions, headers=reader)).status_code == 403
+
+    assert (await client.delete(grant_path, headers=admin)).status_code == 204
+    assert (await client.delete(grant_path, headers=admin)).status_code == 204
+    assert (await client.get(permissions, headers=admin)).json()["total"] == 0
+    assert (await client.get(path, headers=reader)).json()["total"] == 0
+    assert (await client.get(detail_path, headers=reader)).status_code == 404
+    assert (await client.get(f"{detail_path}/download", headers=reader)).status_code == 404
+    assert (await client.get(f"{detail_path}/download", headers=owner)).status_code == 200
+
+    events = (await db_session.scalars(
+        select(AuditEvent).where(AuditEvent.target_type == "document",
+                                 AuditEvent.target_id == document_id)
+    )).all()
+    assert len(events) == 2
+    assert {event.event_type for event in events} == {
+        "document.access_granted", "document.access_revoked",
+    }
+    assert all(event.event_metadata == {"grantee_user_id": str(recipient_id)} for event in events)
+
+    assert (await client.put(grant_path, headers=admin)).status_code == 204
+    assert (await client.delete(detail_path, headers=owner)).status_code == 204
+    grant = await db_session.get(DocumentPermission, (org_id, uuid.UUID(document_id), recipient_id))
+    assert grant is None
+    assert (await client.get(detail_path, headers=reader)).status_code == 404
+
+
+async def test_permission_endpoints_and_database_reject_cross_tenant_grants(
+    client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    test_settings: Settings,
+    seed_data: dict[str, object],
+    tmp_path: Path,
+) -> None:
+    org_a = _org_id(seed_data["org_a"])
+    org_b = _org_id(seed_data["org_b"])
+    foreign_user = seed_data["beacon_admin"]
+    inactive_user = seed_data["inactive_user"]
+    multi_user = seed_data["multi_user"]
+    assert isinstance(foreign_user, User) and isinstance(inactive_user, User)
+    assert isinstance(multi_user, User)
+    foreign_id, inactive_id, multi_id = foreign_user.id, inactive_user.id, multi_user.id
+    test_settings.local_storage_path = str(tmp_path)
+    owner = await _login(client, "emp@acme.example.com")
+    admin = await _login(client, "admin@acme.example.com")
+    foreign_admin = await _login(client, "admin@beacon.example.com")
+    member_both = await _login(client, "multi@both.example.com")
+    platform = await _login(client, "super@platform.example.com")
+    path_a = f"/api/v1/organizations/{org_a}/documents"
+    document_id = await _library_upload(client, path_a, owner, _pdf())
+    detail_a = f"{path_a}/{document_id}"
+    detail_b = f"/api/v1/organizations/{org_b}/documents/{document_id}"
+    grant_path = f"{detail_a}/permissions/{multi_id}"
+
+    assert (await client.put(grant_path)).status_code == 401
+    assert (await client.put(grant_path, headers=owner)).status_code == 403
+    assert (await client.put(grant_path, headers=platform)).status_code == 404
+    assert (await client.put(grant_path, headers=foreign_admin)).status_code == 404
+    assert (
+        await client.put(f"{detail_b}/permissions/{foreign_id}", headers=foreign_admin)
+    ).status_code == 404
+    assert (
+        await client.put(f"{detail_a}/permissions/{foreign_id}", headers=admin)
+    ).status_code == 404
+    assert (
+        await client.put(f"{detail_a}/permissions/{inactive_id}", headers=admin)
+    ).status_code == 404
+    assert (await client.get(detail_b, headers=foreign_admin)).status_code == 404
+    assert (await client.get(f"{detail_b}/download", headers=foreign_admin)).status_code == 404
+
+    for organization_id in (org_a, org_b):
+        with pytest.raises(IntegrityError):
+            async with db_session.begin_nested():
+                db_session.add(DocumentPermission(
+                    organization_id=organization_id,
+                    document_id=uuid.UUID(document_id),
+                    user_id=foreign_id,
+                ))
+                await db_session.flush()
+
+    assert (await client.put(grant_path, headers=admin)).status_code == 204
+    assert (await client.delete(grant_path, headers=foreign_admin)).status_code == 404
+    assert (
+        await client.delete(f"{detail_b}/permissions/{multi_id}", headers=foreign_admin)
+    ).status_code == 404
+    assert (await client.get(detail_a, headers=member_both)).status_code == 200
+    assert (await client.get(detail_b, headers=member_both)).status_code == 404
+    assert (await client.get(f"{detail_b}/download", headers=member_both)).status_code == 404
+
+    deactivated = await client.post(
+        f"/api/v1/organizations/{org_a}/users/{multi_id}/deactivate", headers=admin
+    )
+    assert deactivated.status_code == 200
+    active_elsewhere = await _login(client, "multi@both.example.com")
+    assert (await client.get(detail_a, headers=active_elsewhere)).status_code == 404
+    assert (await client.get(f"{detail_a}/download", headers=active_elsewhere)).status_code == 404
+    assert (await client.put(grant_path, headers=admin)).status_code == 404
+    assert (await client.delete(grant_path, headers=admin)).status_code == 204

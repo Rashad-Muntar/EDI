@@ -22,8 +22,10 @@ from app.modules.auth.service import AuthContext
 from app.modules.documents.models.document import DocumentStatus
 from app.modules.documents.models.validation import DOCX, PDF, upload_content_type
 from app.modules.documents.service import (
+    change_document_grant,
     delete_document,
     get_document,
+    list_document_grants,
     list_documents,
     open_document_download,
     upload_document,
@@ -54,6 +56,13 @@ class DocumentResponse(BaseModel):
 
 class DocumentListResponse(BaseModel):
     items: list[DocumentResponse]
+    total: int
+    limit: int
+    offset: int
+
+
+class DocumentGrantListResponse(BaseModel):
+    user_ids: list[uuid.UUID]
     total: int
     limit: int
     offset: int
@@ -187,5 +196,50 @@ async def remove_document(
 ) -> Response:
     await delete_document(
         db, actor=actor, org_id=org_id, document_id=document_id, storage=_original_storage(settings)
+    )
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get("/{document_id}/permissions", response_model=DocumentGrantListResponse)
+async def document_permissions(
+    org_id: uuid.UUID,
+    document_id: uuid.UUID,
+    response: Response,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    actor: AuthContext = Depends(get_current_auth_context),
+    db: AsyncSession = Depends(get_db),
+) -> DocumentGrantListResponse:
+    users, total = await list_document_grants(
+        db, actor=actor, org_id=org_id, document_id=document_id, limit=limit, offset=offset
+    )
+    response.headers["Cache-Control"] = "private, no-store"
+    return DocumentGrantListResponse(user_ids=users, total=total, limit=limit, offset=offset)
+
+
+@router.put("/{document_id}/permissions/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def grant_document_access(
+    org_id: uuid.UUID,
+    document_id: uuid.UUID,
+    user_id: uuid.UUID,
+    actor: AuthContext = Depends(get_current_auth_context),
+    db: AsyncSession = Depends(get_db),
+) -> Response:
+    await change_document_grant(
+        db, actor=actor, org_id=org_id, document_id=document_id, user_id=user_id, grant_access=True
+    )
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.delete("/{document_id}/permissions/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def revoke_document_access(
+    org_id: uuid.UUID,
+    document_id: uuid.UUID,
+    user_id: uuid.UUID,
+    actor: AuthContext = Depends(get_current_auth_context),
+    db: AsyncSession = Depends(get_db),
+) -> Response:
+    await change_document_grant(
+        db, actor=actor, org_id=org_id, document_id=document_id, user_id=user_id, grant_access=False
     )
     return Response(status_code=status.HTTP_204_NO_CONTENT)

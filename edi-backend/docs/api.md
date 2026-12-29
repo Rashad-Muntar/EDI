@@ -73,8 +73,8 @@ Unsupported types and mismatched extensions return `415`. Invalid filenames and 
 ### Document library
 
 - `GET /organizations/{org_id}/documents` lists accessible document metadata with `limit` and `offset`, newest first. Use `status` to filter by `uploaded`, `queued`, `processing`, `indexed`, `failed`, or `deleted`. The default list excludes deleted records.
-- `GET /organizations/{org_id}/documents/{document_id}` returns document metadata and its current status. Deleted records return only identifiers and lifecycle timestamps/status. Uploaders can see their own records. Organization admins can see metadata for all records in their organization.
-- `GET /organizations/{org_id}/documents/{document_id}/download` streams the original as an attachment for the uploader. A missing, inaccessible, or deleted document returns `404`.
+- `GET /organizations/{org_id}/documents/{document_id}` returns metadata and the current status to the uploader, a member with an explicit read grant, or an organization admin. Deleted records return only identifiers and lifecycle timestamps/status to the uploader and organization admins.
+- `GET /organizations/{org_id}/documents/{document_id}/download` streams the original as an attachment for the uploader or a member with an explicit read grant. A missing, inaccessible, or deleted document returns `404`.
 - `DELETE /organizations/{org_id}/documents/{document_id}` is available to the uploader and organization admins in the owning organization. Successful or repeated deletion returns `204`. Deletion blocks new downloads and clears the file metadata before removing the original from the volume. If removal fails, the document stays deleted and the endpoint returns `503`. Repeating the delete retries the file cleanup.
 
 #### Retention and deletion
@@ -82,3 +82,13 @@ Unsupported types and mismatched extensions return `415`. Invalid filenames and 
 Originals are retained until authorized deletion. A deleted record retains the document, organization and uploader IDs, the upload and deletion timestamps, and the deleted status. The deletion audit event identifies the actor. File metadata is cleared on deletion, and the internal storage reference is cleared after the file has been removed. Deleted records and deletion audit events have no automatic expiry in this milestone.
 
 Ingestion and conversation history follow in later milestones. When those records exist, deletion must purge extracted text, chunks, and embeddings and hide or redact affected content and citations in saved answers.
+
+### Document permissions
+
+An active Organization Admin of the owning organization can manage individual read grants. Only active members can receive grants. The uploader retains ownership access. Organization admins retain their metadata and deletion access, and require an explicit grant to download another member's original.
+
+- `GET /organizations/{org_id}/documents/{document_id}/permissions` lists explicit grants as `user_ids` with `total`, `limit`, and `offset`.
+- `PUT /organizations/{org_id}/documents/{document_id}/permissions/{user_id}` grants read access. Returns `204` for an existing or newly added grant.
+- `DELETE /organizations/{org_id}/documents/{document_id}/permissions/{user_id}` revokes read access. Returns `204` when the member's grant is absent or successfully revoked.
+
+Changes to uploader ownership return `409`. Documents and recipient IDs outside the organization return `404`. A grant covers library visibility, metadata, and the original download. Grants are checked on each request, so revocation takes effect with an existing token. Grants require an active membership and are cleared when the document is deleted. Changes are audit logged. Future retrieval and citation paths must enforce the same content-access policy before returning document evidence.

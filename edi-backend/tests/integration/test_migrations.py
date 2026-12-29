@@ -53,6 +53,7 @@ def test_alembic_upgrade_downgrade_upgrade_cycle(tmp_path: Path) -> None:
             "organization_memberships",
             "organization_invitations",
             "documents",
+            "document_permissions",
             "auth_sessions",
             "audit_events",
             "alembic_version",
@@ -68,6 +69,13 @@ def test_alembic_upgrade_downgrade_upgrade_cycle(tmp_path: Path) -> None:
                 "SELECT original_filename, storage_key, status, deleted_at FROM documents"
             ).one()
         assert existing == ("existing.pdf", key, "uploaded", None)
+
+        foreign_keys = inspect(sync_engine).get_foreign_keys("document_permissions")
+        assert {tuple(key["constrained_columns"]) for key in foreign_keys} == {
+            ("organization_id", "document_id"), ("organization_id", "user_id"),
+        }
+        run_alembic("downgrade", "0004_document_library")
+        assert "document_permissions" not in inspect(sync_engine).get_table_names()
 
         run_alembic("downgrade", "0003_document_uploads")
         columns = {

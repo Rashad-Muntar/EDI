@@ -3,7 +3,7 @@
 from app.db.base import Base
 from app.modules.audit.models import AuditEvent
 from app.modules.auth.models import AuthSession
-from app.modules.documents.models.document import Document
+from app.modules.documents.models.document import Document, DocumentPermission
 from app.modules.organizations.models import Organization, OrganizationMembership
 from app.modules.users.models import OrganizationInvitation, User
 
@@ -12,6 +12,7 @@ __all__ = [
     "AuthSession",
     "Base",
     "Document",
+    "DocumentPermission",
     "Organization",
     "OrganizationInvitation",
     "OrganizationMembership",
