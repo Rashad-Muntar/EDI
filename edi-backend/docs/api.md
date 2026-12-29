@@ -69,3 +69,16 @@ curl --request POST \
 A successful upload returns `201` with `{"id":"<document UUID>","status":"uploaded"}` after saving the original to the private `document_storage` Docker volume and its metadata to PostgreSQL. This milestone covers FR-017–021. Queueing and ingestion follow in a later milestone. Uploads start with a private access policy.
 
 Unsupported types and mismatched extensions return `415`. Invalid filenames and malformed, unreadable, or empty documents return `422`. Files over the limit return `413`. DOCX archives are limited to 100 MiB when expanded, and package metadata XML parts are limited to 1 MiB each.
+
+### Document library
+
+- `GET /organizations/{org_id}/documents` lists accessible document metadata with `limit` and `offset`, newest first. Use `status` to filter by `uploaded`, `queued`, `processing`, `indexed`, `failed`, or `deleted`. The default list excludes deleted records.
+- `GET /organizations/{org_id}/documents/{document_id}` returns document metadata and its current status. Deleted records return only identifiers and lifecycle timestamps/status. Uploaders can see their own records. Organization admins can see metadata for all records in their organization.
+- `GET /organizations/{org_id}/documents/{document_id}/download` streams the original as an attachment for the uploader. A missing, inaccessible, or deleted document returns `404`.
+- `DELETE /organizations/{org_id}/documents/{document_id}` is available to the uploader and organization admins in the owning organization. Successful or repeated deletion returns `204`. Deletion blocks new downloads and clears the file metadata before removing the original from the volume. If removal fails, the document stays deleted and the endpoint returns `503`. Repeating the delete retries the file cleanup.
+
+#### Retention and deletion
+
+Originals are retained until authorized deletion. A deleted record retains the document, organization and uploader IDs, the upload and deletion timestamps, and the deleted status. The deletion audit event identifies the actor. File metadata is cleared on deletion, and the internal storage reference is cleared after the file has been removed. Deleted records and deletion audit events have no automatic expiry in this milestone.
+
+Ingestion and conversation history follow in later milestones. When those records exist, deletion must purge extracted text, chunks, and embeddings and hide or redact affected content and citations in saved answers.

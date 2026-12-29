@@ -15,8 +15,10 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
-from app.db.models import Document, Organization, User
+from app.db.models import AuditEvent, Document, Organization, User
+from app.modules.documents.models.document import DocumentStatus
 from app.modules.documents.models.validation import DOCX, PDF
+from app.modules.documents.storage import LocalOriginalFileStorage
 
 
 def _pdf() -> bytes:
@@ -204,3 +206,163 @@ async def test_dependency_failures_do_not_leave_an_upload(
     assert response.json()["error"]["code"] == "DOCUMENT_METADATA_UNAVAILABLE"
     assert not list(originals.iterdir())
     assert (await db_session.scalars(select(Document))).all() == []
+
+
+async def _library_upload(
+    client: httpx.AsyncClient, path: str, headers: dict[str, str], content: bytes
+) -> str:
+    response = await client.post(
+        path, params={"filename": "Plan été.pdf"},
+        headers={**headers, "Content-Type": PDF}, content=content,
+    )
+    assert response.status_code == 201, response.text
+    return str(response.json()["id"])
+
+
+async def test_library_metadata_and_download_are_scoped_to_document_permissions(
+    client: httpx.AsyncClient,
+    test_settings: Settings,
+    seed_data: dict[str, object],
+    tmp_path: Path,
+) -> None:
+    org_a = _org_id(seed_data["org_a"])
+    org_b = _org_id(seed_data["org_b"])
+    path = f"/api/v1/organizations/{org_a}/documents"
+    other_path = f"/api/v1/organizations/{org_b}/documents"
+    test_settings.local_storage_path = str(tmp_path)
+    owner = await _login(client, "emp@acme.example.com")
+    peer = await _login(client, "multi@both.example.com")
+    admin = await _login(client, "admin@acme.example.com")
+    other_admin = await _login(client, "admin@beacon.example.com")
+    platform_admin = await _login(client, "super@platform.example.com")
+    content = _pdf()
+    document_id = await _library_upload(client, path, owner, content)
+    peer_document_id = await _library_upload(client, path, peer, content)
+    detail_path = f"{path}/{document_id}"
+
+    assert (await client.get(path)).status_code == 401
+    listing = await client.get(path, headers=owner)
+    assert listing.status_code == 200
+    assert listing.headers["Cache-Control"] == "private, no-store"
+    assert listing.json()["total"] == 1
+    item, = listing.json()["items"]
+    assert item["id"] == document_id
+    assert item["status"] == "uploaded"
+    assert item["original_filename"] == "Plan été.pdf"
+    assert item["size_bytes"] == len(content)
+    assert "storage_key" not in item
+
+    page = await client.get(path, headers=admin, params={"limit": 1, "offset": 1})
+    assert page.json()["total"] == 2
+    assert page.json()["items"] == [item]
+    first_page = await client.get(path, headers=admin, params={"limit": 1})
+    assert first_page.json()["items"][0]["id"] == peer_document_id
+    assert (await client.get(detail_path, headers=admin)).json() == item
+    assert (await client.get(detail_path, headers=peer)).status_code == 404
+    assert (await client.get(detail_path, headers=other_admin)).status_code == 404
+    assert (await client.get(path, headers=platform_admin)).status_code == 404
+    assert (
+        await client.get(f"{other_path}/{document_id}", headers=other_admin)
+    ).status_code == 404
+    assert (await client.delete(detail_path, headers=peer)).status_code == 404
+    assert (
+        await client.delete(f"{other_path}/{document_id}", headers=other_admin)
+    ).status_code == 404
+
+    download_path = f"{detail_path}/download"
+    assert (await client.get(download_path, headers=admin)).status_code == 404
+    assert (await client.get(download_path, headers=peer)).status_code == 404
+    assert (
+        await client.get(f"{other_path}/{document_id}/download", headers=other_admin)
+    ).status_code == 404
+    download = await client.get(download_path, headers=owner)
+    assert download.status_code == 200
+    assert download.content == content
+    assert download.headers["Content-Length"] == str(len(content))
+    assert download.headers["Content-Type"] == PDF
+    assert download.headers["X-Content-Type-Options"] == "nosniff"
+    assert download.headers["Content-Disposition"] == (
+        "attachment; filename*=UTF-8''Plan%20%C3%A9t%C3%A9.pdf"
+    )
+
+
+async def test_status_filters_and_admin_deletion_leave_only_the_lifecycle_record(
+    client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    test_settings: Settings,
+    seed_data: dict[str, object],
+    tmp_path: Path,
+) -> None:
+    org_id = _org_id(seed_data["org_a"])
+    path = f"/api/v1/organizations/{org_id}/documents"
+    test_settings.local_storage_path = str(tmp_path)
+    owner = await _login(client, "emp@acme.example.com")
+    admin = await _login(client, "admin@acme.example.com")
+    document_id = await _library_upload(client, path, owner, _pdf())
+    detail_path = f"{path}/{document_id}"
+    document = await db_session.get(Document, uuid.UUID(document_id))
+    assert document is not None and document.storage_key is not None
+    original = tmp_path / document.storage_key.hex
+
+    for state in (
+        DocumentStatus.QUEUED, DocumentStatus.PROCESSING,
+        DocumentStatus.INDEXED, DocumentStatus.FAILED,
+    ):
+        document.status = state
+        await db_session.commit()
+        detail = await client.get(detail_path, headers=owner)
+        assert detail.json()["status"] == state
+        matching = await client.get(path, headers=owner, params={"status": state})
+        assert matching.json()["items"] == [detail.json()]
+    assert (await client.get(path, headers=owner, params={"status": "other"})).status_code == 422
+
+    assert (await client.delete(detail_path, headers=admin)).status_code == 204
+    assert not original.exists()
+    assert (await client.delete(detail_path, headers=owner)).status_code == 204
+    assert (await client.get(f"{detail_path}/download", headers=owner)).status_code == 404
+
+    detail = await client.get(detail_path, headers=owner)
+    tombstone = detail.json()
+    assert tombstone["status"] == "deleted"
+    assert set(tombstone) == {
+        "id", "organization_id", "uploader_id", "status", "created_at", "deleted_at",
+    }
+    assert (await client.get(path, headers=owner)).json()["items"] == []
+    deleted = await client.get(path, headers=admin, params={"status": "deleted"})
+    assert deleted.json()["items"] == [tombstone]
+    await db_session.refresh(document)
+    assert document.storage_key is None
+    events = await db_session.scalars(
+        select(AuditEvent).where(
+            AuditEvent.event_type == "document.deleted", AuditEvent.target_id == document_id
+        )
+    )
+    assert len(events.all()) == 1
+
+
+async def test_file_cleanup_can_retry_after_access_is_revoked(
+    client: httpx.AsyncClient,
+    test_settings: Settings,
+    seed_data: dict[str, object],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    org_id = _org_id(seed_data["org_a"])
+    path = f"/api/v1/organizations/{org_id}/documents"
+    test_settings.local_storage_path = str(tmp_path)
+    owner = await _login(client, "emp@acme.example.com")
+    document_id = await _library_upload(client, path, owner, _pdf())
+    detail_path = f"{path}/{document_id}"
+    original, = tmp_path.iterdir()
+
+    with monkeypatch.context() as failure:
+        failure.setattr(LocalOriginalFileStorage, "remove", AsyncMock(side_effect=PermissionError))
+        blocked = await client.delete(detail_path, headers=owner)
+        assert blocked.status_code == 503
+        assert blocked.json()["error"]["code"] == "DOCUMENT_STORAGE_UNAVAILABLE"
+
+    assert original.exists()
+    assert (await client.get(f"{detail_path}/download", headers=owner)).status_code == 404
+    assert (await client.get(detail_path, headers=owner)).json()["status"] == "deleted"
+    assert (await client.delete(detail_path, headers=owner)).status_code == 204
+    assert not original.exists()

@@ -22,6 +22,8 @@ class OriginalFileStorage(Protocol):
         validate: Callable[[BinaryIO], None],
     ) -> int: ...
 
+    async def open(self, key: uuid.UUID) -> BinaryIO: ...
+
     async def remove(self, key: uuid.UUID) -> None: ...
 
 
@@ -32,18 +34,29 @@ def _finish_file(file: BinaryIO, validate: Callable[[BinaryIO], None]) -> None:
     os.fsync(file.fileno())
 
 
+def _sync_directory(path: Path) -> None:
+    if os.name != "nt":
+        directory = os.open(path, os.O_RDONLY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+
+
 def _publish_file(temporary: Path, destination: Path) -> None:
     os.replace(temporary, destination)
-    if os.name != "nt":
-        try:
-            directory = os.open(destination.parent, os.O_RDONLY)
-            try:
-                os.fsync(directory)
-            finally:
-                os.close(directory)
-        except OSError:
-            destination.unlink(missing_ok=True)
-            raise
+    try:
+        _sync_directory(destination.parent)
+    except OSError:
+        destination.unlink(missing_ok=True)
+        raise
+
+
+def _remove_file(path: Path) -> None:
+    if not path.parent.is_dir():
+        raise FileNotFoundError("Document storage directory is unavailable.")
+    path.unlink(missing_ok=True)
+    _sync_directory(path.parent)
 
 
 class LocalOriginalFileStorage:
@@ -80,5 +93,8 @@ class LocalOriginalFileStorage:
             await run_in_threadpool(temporary.unlink, missing_ok=True)
         return size
 
+    async def open(self, key: uuid.UUID) -> BinaryIO:
+        return await run_in_threadpool((self.root / key.hex).open, "rb")
+
     async def remove(self, key: uuid.UUID) -> None:
-        await run_in_threadpool((self.root / key.hex).unlink, missing_ok=True)
+        await run_in_threadpool(_remove_file, self.root / key.hex)
