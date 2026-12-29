@@ -20,7 +20,7 @@ from app.modules.ingestion.service import (
     get_job,
     job_failure,
     list_jobs,
-    retry_job,
+    requeue_job,
 )
 
 router = APIRouter(prefix="/organizations/{org_id}/ingestion/jobs", tags=["Ingestion"])
@@ -124,7 +124,21 @@ async def retry(
     actor: AuthContext = Depends(get_current_auth_context),
     db: AsyncSession = Depends(get_db),
 ) -> Response:
-    if not await retry_job(db, actor=actor, org_id=org_id, job_id=job_id):
+    if not await requeue_job(db, actor=actor, org_id=org_id, job_id=job_id):
+        raise DependencyUnavailableError(
+            "The queue is unavailable. Retry the job when it is ready.", code="QUEUE_UNAVAILABLE"
+        )
+    return Response(status_code=status.HTTP_202_ACCEPTED)
+
+
+@router.post("/{job_id}/reprocess", status_code=status.HTTP_202_ACCEPTED)
+async def reprocess(
+    org_id: uuid.UUID,
+    job_id: uuid.UUID,
+    actor: AuthContext = Depends(get_current_auth_context),
+    db: AsyncSession = Depends(get_db),
+) -> Response:
+    if not await requeue_job(db, actor=actor, org_id=org_id, job_id=job_id, reprocess=True):
         raise DependencyUnavailableError(
             "The queue is unavailable. Retry the job when it is ready.", code="QUEUE_UNAVAILABLE"
         )

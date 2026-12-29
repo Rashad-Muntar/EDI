@@ -14,6 +14,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
+from app.core.config import get_settings
 from app.core.errors import ConflictError, ForbiddenError, NotFoundError
 from app.core.logging import get_logger
 from app.db.base import utcnow
@@ -22,7 +23,14 @@ from app.modules.auth.service import AuthContext, ensure_utc
 from app.modules.documents.models.document import Document, DocumentStatus
 from app.modules.documents.storage import LocalOriginalFileStorage
 from app.modules.ingestion.extraction import ExtractionError, PageText, extract_text
-from app.modules.ingestion.models import ExtractedPage, JobStatus, ProcessingJob
+from app.modules.ingestion.indexing import (
+    INDEX_PROFILE,
+    IndexedChunk,
+    IndexingError,
+    build_index,
+    get_embedding_provider,
+)
+from app.modules.ingestion.models import DocumentChunk, ExtractedPage, JobStatus, ProcessingJob
 from app.worker.celery_app import INGESTION_TASK, WORKER_TIME_LIMIT, celery_app
 
 MAX_ATTEMPTS = 3
@@ -40,6 +48,8 @@ RETRYABLE_FAILURES = {
     "OCR_UNAVAILABLE",
     "OCR_TIMEOUT",
     "OCR_FAILED",
+    "EMBEDDING_UNAVAILABLE",
+    "EMBEDDING_INCOMPATIBLE",
 }
 FAILURE_MESSAGES = {
     "QUEUE_UNAVAILABLE": "The queue was unavailable. Retry when the queue is ready.",
@@ -56,6 +66,10 @@ FAILURE_MESSAGES = {
     "OCR_FAILED": "The worker could not run text recognition on a scanned page.",
     "NO_EXTRACTABLE_TEXT": "The document has no extractable text.",
     "EXTRACTED_TEXT_LIMIT": "The document exceeds the extraction text limit.",
+    "EMBEDDING_UNAVAILABLE": "The worker could not load or run the local embedding model.",
+    "EMBEDDING_INCOMPATIBLE": "The embedding model or vector does not match the index profile.",
+    "EMBEDDING_INPUT_LIMIT": "The document exceeds the embedding input limit.",
+    "NO_INDEXABLE_TEXT": "The extracted text did not yield indexable chunks.",
 }
 logger = get_logger(__name__)
 
@@ -230,8 +244,13 @@ async def dispatch_job(db: AsyncSession, delivery: Delivery, *, delay: int = 0) 
     return sent
 
 
-async def retry_job(
-    db: AsyncSession, *, actor: AuthContext, org_id: uuid.UUID, job_id: uuid.UUID
+async def requeue_job(
+    db: AsyncSession,
+    *,
+    actor: AuthContext,
+    org_id: uuid.UUID,
+    job_id: uuid.UUID,
+    reprocess: bool = False,
 ) -> bool:
     _require_admin(actor, org_id)
     locked = await _lock_job(db, org_id, job_id)
@@ -239,7 +258,15 @@ async def retry_job(
         raise NotFoundError("Processing job not found.", code="JOB_NOT_FOUND")
     document, job = locked
     reason = job_failure(job, utcnow())
-    if reason not in RETRYABLE_FAILURES:
+    if reprocess:
+        if job.status != JobStatus.SUCCEEDED:
+            raise ConflictError("Only completed jobs can be reprocessed.", code="JOB_NOT_COMPLETE")
+        await db.execute(
+            delete(DocumentChunk).where(
+                DocumentChunk.organization_id == org_id, DocumentChunk.document_id == document.id
+            )
+        )
+    elif reason not in RETRYABLE_FAILURES:
         raise ConflictError("This job is not eligible for retry.", code="JOB_NOT_RETRYABLE")
 
     job.generation += 1
@@ -248,12 +275,12 @@ async def retry_job(
     delivery = Delivery.from_job(job)
     await record_audit_event(
         db,
-        event_type="document.extraction_retried",
+        event_type="document.reprocessed" if reprocess else "document.extraction_retried",
         organization_id=org_id,
         actor_user_id=actor.user_id,
         target_type="processing_job",
         target_id=str(job_id),
-        metadata={"previous_failure": reason},
+        metadata={"previous_failure": reason} if reason else None,
     )
     await db.commit()
     return await dispatch_job(db, delivery)
@@ -313,6 +340,7 @@ async def _finish_job(
     claim: Delivery,
     *,
     pages: list[PageText],
+    chunks: list[IndexedChunk],
     failure: str | None,
 ) -> None:
     locked = await _lock_job(db, claim.organization_id, claim.job_id)
@@ -346,13 +374,30 @@ async def _finish_job(
             )
             for position, page in enumerate(pages, start=1)
         )
+        await db.flush()
+        model, revision, dimensions = INDEX_PROFILE
+        db.add_all(
+            DocumentChunk(
+                organization_id=job.organization_id,
+                document_id=job.document_id,
+                position=position,
+                source_position=chunk.source.page_position,
+                source_start=chunk.source.start,
+                source_end=chunk.source.end,
+                text=chunk.source.text,
+                embedding=chunk.embedding,
+                embedding_model=model,
+                embedding_revision=revision,
+                embedding_dimensions=dimensions,
+            )
+            for position, chunk in enumerate(chunks, start=1)
+        )
         job.status = JobStatus.SUCCEEDED
-        # Extraction is complete, but the document has no searchable index yet.
-        document.status = DocumentStatus.UPLOADED
+        document.status = DocumentStatus.INDEXED
 
     await db.commit()
     logger.info(
-        "ingestion_extraction_finished",
+        "ingestion_processing_finished",
         job_id=str(claim.job_id),
         attempt=claim.attempts,
         failure_code=failure,
@@ -398,9 +443,10 @@ async def process_delivery(
     claim = Delivery.from_job(job)
     key, media_type = document.storage_key, document.content_type
     await db.commit()
-    logger.info("ingestion_extraction_started", job_id=str(claim.job_id), attempt=claim.attempts)
+    logger.info("ingestion_processing_started", job_id=str(claim.job_id), attempt=claim.attempts)
 
     pages: list[PageText] = []
+    chunks: list[IndexedChunk] = []
     failure = None
     try:
         if key is None or media_type is None:
@@ -408,11 +454,18 @@ async def process_delivery(
         storage = LocalOriginalFileStorage(storage_path)
         with await storage.open(key) as document_file:
             pages = extract_text(document_file, media_type)
-    except ExtractionError as exc:
+        settings = get_settings()
+        chunks = build_index(
+            pages,
+            provider=get_embedding_provider(),
+            size=settings.chunk_size_tokens,
+            overlap=settings.chunk_overlap_tokens,
+        )
+    except (ExtractionError, IndexingError) as exc:
         failure = exc.code
     except OSError:
         failure = "ORIGINAL_UNAVAILABLE"
     except SoftTimeLimitExceeded:
         failure = "PROCESSING_TIMEOUT"
-    await _finish_job(db, claim, pages=pages, failure=failure)
+    await _finish_job(db, claim, pages=pages, chunks=chunks, failure=failure)
     return None

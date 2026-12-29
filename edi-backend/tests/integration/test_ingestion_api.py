@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import re
 import subprocess
 import uuid
 from io import BytesIO
+from itertools import pairwise
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -12,18 +14,38 @@ from kombu.exceptions import OperationalError
 from pypdf import PdfReader, PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject, NumberObject
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.db.base import utcnow
-from app.db.models import AuditEvent, Document, ExtractedPage, ProcessingJob
+from app.db.models import AuditEvent, Document, DocumentChunk, ExtractedPage, ProcessingJob
 from app.modules.documents.models.validation import DOCX, PDF
 from app.modules.documents.storage import LocalOriginalFileStorage
 from app.modules.ingestion import ocr
+from app.modules.ingestion.extraction import PageText
+from app.modules.ingestion.indexing import INDEX_PROFILE, IndexingError, build_index
 from app.modules.ingestion.models import JobStatus
 from app.modules.ingestion.service import DISPATCH_GRACE, WORKER_LEASE, Delivery, process_delivery
 from app.worker.celery_app import INGESTION_TASK, celery_app
 from tests.integration.test_document_upload_api import _docx, _login, _org_id, _pdf
+
+
+class TestEmbeddingProvider:
+    profile = INDEX_PROFILE
+
+    def token_offsets(self, text: str) -> list[tuple[int, int]]:
+        return [match.span() for match in re.finditer(r"\S+", text)]
+
+    def encode_batch(self, texts: list[str]) -> list[list[float]]:
+        return [[1.0] + [0.0] * (INDEX_PROFILE[2] - 1) for _ in texts]
+
+
+@pytest.fixture(autouse=True)
+def embedding_provider(monkeypatch: pytest.MonkeyPatch) -> TestEmbeddingProvider:
+    provider = TestEmbeddingProvider()
+    monkeypatch.setattr("app.modules.ingestion.service.get_embedding_provider", lambda: provider)
+    return provider
 
 
 @pytest.fixture
@@ -137,9 +159,21 @@ async def test_upload_queues_digital_extraction_and_replay_is_idempotent(
     assert [(page.page_number, page.text) for page in pages] == expected
     assert all(page.document_id == document_id and page.organization_id == org_id for page in pages)
     document = await db_session.get(Document, document_id)
-    assert document is not None and document.status == "uploaded"
+    assert document is not None and document.status == "indexed"
+    chunks = (
+        await db_session.scalars(select(DocumentChunk).order_by(DocumentChunk.position))
+    ).all()
+    assert [chunk.text for chunk in chunks] == [page.text for page in pages]
+    for chunk in chunks:
+        source_page = pages[chunk.source_position - 1]
+        assert chunk.organization_id == org_id and chunk.document_id == document_id
+        assert chunk.text == source_page.text[chunk.source_start : chunk.source_end]
+        profile = chunk.embedding_model, chunk.embedding_revision, chunk.embedding_dimensions
+        assert profile == INDEX_PROFILE
+        assert len(chunk.embedding) == INDEX_PROFILE[2]
     await client.delete(f"/api/v1/organizations/{org_id}/documents/{document_id}", headers=owner)
     assert (await db_session.scalars(select(ExtractedPage))).all() == []
+    assert (await db_session.scalars(select(DocumentChunk))).all() == []
     assert (await client.get(path, headers=admin)).status_code == 404
 
 
@@ -455,3 +489,120 @@ async def test_worker_reports_safe_ocr_failures_without_storing_partial_text(
     assert scratch and all(not directory.exists() for directory in scratch)
     (stored,) = tmp_path.iterdir()
     assert stored.read_bytes() == original
+
+
+def test_chunks_keep_exact_source_offsets_and_overlap(
+    embedding_provider: TestEmbeddingProvider,
+) -> None:
+    text = "  Café cover applies to property and records."
+    chunks = build_index(
+        [PageText(4, text), PageText(5, ""), PageText(6, "Another source.")],
+        provider=embedding_provider,
+        size=3,
+        overlap=1,
+    )
+    assert [chunk.source.text for chunk in chunks] == [
+        "Café cover applies",
+        "applies to property",
+        "property and records.",
+        "Another source.",
+    ]
+    assert [chunk.source.page_position for chunk in chunks] == [1, 1, 1, 3]
+    assert all(
+        chunk.source.text == text[chunk.source.start : chunk.source.end]
+        for chunk in chunks
+        if chunk.source.page_position == 1
+    )
+
+
+def test_chunking_tokenizes_large_pages_in_bounded_windows(
+    embedding_provider: TestEmbeddingProvider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = " ".join(f"word{index:04}" for index in range(4000))
+    offsets = Mock(wraps=embedding_provider.token_offsets)
+    monkeypatch.setattr(embedding_provider, "token_offsets", offsets)
+    chunks = build_index(
+        [PageText(3, source)],
+        provider=embedding_provider,
+        size=192,
+        overlap=32,
+    )
+    assert chunks[0].source.start == 0 and chunks[-1].source.end == len(source)
+    assert all(
+        previous.source.end >= following.source.start
+        for previous, following in pairwise(chunks)
+    )
+    assert offsets.call_count < len(chunks)
+    assert all(len(call.args[0]) <= 8192 for call in offsets.call_args_list)
+
+
+@pytest.mark.parametrize("value", [None, [], [1.0], [0.0] * 384, [float("nan")] * 384])
+def test_index_rejects_incompatible_profiles_and_invalid_vectors(
+    embedding_provider: TestEmbeddingProvider,
+    monkeypatch: pytest.MonkeyPatch,
+    value: list[float] | None,
+) -> None:
+    if value is None:
+        embedding_provider.profile = ("other-model", INDEX_PROFILE[1], INDEX_PROFILE[2])
+    else:
+        vectors = [] if not value else [value]
+        monkeypatch.setattr(embedding_provider, "encode_batch", lambda texts: vectors)
+    with pytest.raises(IndexingError, match="EMBEDDING_INCOMPATIBLE"):
+        build_index([PageText(1, "An example.")], provider=embedding_provider, size=3, overlap=1)
+
+
+async def test_admin_reprocessing_replaces_index_and_denies_stale_deliveries(
+    client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    test_settings: Settings,
+    seed_data: dict[str, object],
+    tmp_path: Path,
+    publisher: Mock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    org_id = _org_id(seed_data["org_a"])
+    test_settings.local_storage_path = str(tmp_path)
+    owner = await _login(client, "emp@acme.example.com")
+    admin = await _login(client, "admin@acme.example.com")
+    monkeypatch.setattr(
+        "app.modules.ingestion.service.get_settings",
+        lambda: Settings(chunk_size_tokens=2, chunk_overlap_tokens=1),
+    )
+    document_id = await _upload(client, org_id, owner, PDF, _text_pdf())
+    delivery = _delivery(publisher)
+    await process_delivery(db_session, delivery, storage_path=tmp_path)
+    ordered_chunks = select(DocumentChunk).order_by(DocumentChunk.position)
+    old_chunks = (await db_session.scalars(ordered_chunks)).all()
+    assert [chunk.text for chunk in old_chunks] == [
+        "First digital",
+        "digital page",
+        "Second digital",
+        "digital page",
+    ]
+    path = f"/api/v1/organizations/{org_id}/ingestion/jobs/{delivery.job_id}/reprocess"
+    assert (await client.post(path, headers=owner)).status_code == 403
+    assert (await client.post(path, headers=admin)).status_code == 202
+    assert (await client.post(path, headers=admin)).status_code == 409
+    rebuilt = _delivery(publisher)
+    assert rebuilt.generation > delivery.generation
+    assert (await db_session.scalars(ordered_chunks)).all() == []
+
+    await process_delivery(db_session, delivery, storage_path=tmp_path)
+    assert (await db_session.scalars(ordered_chunks)).all() == []
+    monkeypatch.setattr("app.modules.ingestion.service.get_settings", Settings)
+    await process_delivery(db_session, rebuilt, storage_path=tmp_path)
+    await process_delivery(db_session, rebuilt, storage_path=tmp_path)
+    chunks = (await db_session.scalars(ordered_chunks)).all()
+    assert [(chunk.position, chunk.text) for chunk in chunks] == [
+        (1, "First digital page"),
+        (2, "Second digital page"),
+    ]
+    assert all(chunk.document_id == document_id for chunk in chunks)
+    assert len((await db_session.scalars(select(ExtractedPage))).all()) == 2
+    for field, value in (("embedding_revision", "incompatible"), ("source_position", 99)):
+        with pytest.raises(IntegrityError):
+            async with db_session.begin_nested():
+                target = await db_session.get(DocumentChunk, (org_id, document_id, 1))
+                assert target is not None
+                setattr(target, field, value)
+                await db_session.flush()

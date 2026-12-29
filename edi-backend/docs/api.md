@@ -81,7 +81,7 @@ Unsupported types and mismatched extensions return `415`. Invalid filenames and 
 
 Originals are retained until authorized deletion. A deleted record retains the document, organization and uploader IDs, the upload and deletion timestamps, and the deleted status. The deletion audit event identifies the actor. File metadata is cleared on deletion, and the internal storage reference is cleared after the file has been removed. Deleted records and deletion audit events have no automatic expiry in this milestone.
 
-Deletion removes the extraction job and extracted text in the same transaction that revokes access. Future indexing and conversation paths must also purge chunks and embeddings and hide or redact affected content and citations in saved answers.
+Deletion removes the ingestion job, extracted text, chunks, and embeddings in the same transaction that revokes access. Future conversation paths must hide or redact affected content and citations in saved answers.
 
 ### Document permissions
 
@@ -93,11 +93,13 @@ An active Organization Admin of the owning organization can manage individual re
 
 Changes to uploader ownership return `409`. Documents and recipient IDs outside the organization return `404`. A grant covers library visibility, metadata, and the original download. Grants are checked on each request, so revocation takes effect with an existing token. Grants require an active membership and are cleared when the document is deleted. Changes are audit logged. Future retrieval and citation paths must enforce the same content-access policy before returning document evidence.
 
-### Digital extraction jobs
+### Ingestion and indexing jobs
 
 The Celery worker reads originals from the shared Docker volume. It extracts native PDF text and text from the main Word document in DOCX files. PDF pages with images and fewer than 20 alphanumeric characters in their native text are eligible for English OCR. Poppler renders one page at a time and Tesseract recognizes the rendered text. Native and recognized text keep their original PDF page numbers. Blank pages without images keep an empty page record. A document with no usable text fails with `NO_EXTRACTABLE_TEXT`.
 
-Jobs expose `queued`, `processing`, `succeeded`, and `failed`. Successful extraction leaves the document at `uploaded` until indexing is available.
+Jobs expose `queued`, `processing`, `succeeded`, and `failed`. The worker creates ordered, overlapping token chunks within each extracted page or DOCX text block. Chunk offsets are zero-based character ranges into the source text. PostgreSQL stores chunks and their 384-dimensional vectors, with indexes for cosine similarity and English full-text search. The worker marks the document `indexed` only after committing the source text, chunks, and vectors.
+
+The index uses the CPU-only Sentence Transformers model `sentence-transformers/all-MiniLM-L6-v2` at revision `1110a243fdf4706b3f48f1d95db1a4f5529b4d41`. The database and worker reject incompatible vectors or model metadata. The Docker build caches the approved weights so worker inference runs locally. For local development without Docker, warm the model cache once with `uv run python -c "from app.modules.ingestion.indexing import get_embedding_provider; get_embedding_provider(download=True)"`. Set `CHUNK_SIZE_TOKENS` and `CHUNK_OVERLAP_TOKENS` to change chunking. Defaults are 192 tokens with 32 tokens of overlap.
 
 Only active Organization Admins of the owning organization can use the job endpoints.
 
@@ -105,5 +107,6 @@ Only active Organization Admins of the owning organization can use the job endpo
 - `GET /organizations/{org_id}/ingestion/jobs/{job_id}` returns status, attempts, retry eligibility, and a safe failure code and message.
 - `POST /organizations/{org_id}/ingestion/jobs` with `{"document_id":"<document UUID>"}` queues an existing upload that predates ingestion. It returns the job ID with `202`. A repeated request returns the existing job ID.
 - `POST /organizations/{org_id}/ingestion/jobs/{job_id}/retry` records and requeues an eligible failure. It returns `202` when dispatched, `409` when the job is ineligible, and `503` when the broker is unavailable.
+- `POST /organizations/{org_id}/ingestion/jobs/{job_id}/reprocess` requeues a completed job, including jobs completed before indexing was introduced. Prior chunks and vectors are removed when the new run is queued. It uses the same response codes as retry.
 
-Transient original-file failures receive at most three attempts per run. A failed broker handoff or an interrupted job can be retried. Unconfirmed handoffs are eligible after one minute, confirmed queued jobs after fifteen minutes without a claim, and interrupted worker claims after 150 seconds. OCR tool unavailability, recognition errors, and page timeouts are eligible for an admin retry. Failed jobs recorded with `OCR_REQUIRED` before OCR was available can also be retried. A page that cannot be rendered returns `OCR_RENDER_FAILED`. Worker responses omit tool output, recognized text, and storage paths. A failed extraction preserves the original and publishes no partial text.
+Transient original-file failures receive at most three attempts per run. A failed broker handoff or an interrupted job can be retried. Unconfirmed handoffs are eligible after one minute, confirmed queued jobs after fifteen minutes without a claim, and interrupted worker claims after 150 seconds. OCR tool unavailability, recognition errors, page timeouts, and embedding runtime or profile errors are eligible for an admin retry. Failed jobs recorded with `OCR_REQUIRED` before OCR was available can also be retried. A page that cannot be rendered returns `OCR_RENDER_FAILED`. Worker responses omit tool output, recognized text, and storage paths. A failed run preserves the original and leaves the document outside the index.

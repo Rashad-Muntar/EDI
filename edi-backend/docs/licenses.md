@@ -25,5 +25,7 @@ This document tracks open-source dependencies, infrastructure images, and planne
 | python-docx *(Phase 3)* | MIT | DOCX text extraction |
 | pypdf | BSD-3-Clause | Local PDF upload validation |
 | PyMuPDF *(Phase 3, planned)* | **AGPL-3.0** | Commercial closed-source redistribution requires a commercial Artifex license or switching to `pypdf`/`pdfplumber` (BSD/MIT). Acceptable for local/portfolio evaluation. |
-| Sentence Transformers *(Phase 4, planned)* | Apache-2.0 | Individual embedding model weights have their own licenses; record exact model license before production use. |
+| Sentence Transformers 6.3.0 | Apache-2.0 | Local CPU embeddings |
+| PyTorch 2.16.0 | BSD-3-Clause | CPU wheels on Linux and Windows |
+| [all-MiniLM-L6-v2](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/tree/1110a243fdf4706b3f48f1d95db1a4f5529b4d41) | Apache-2.0 | Pinned 384-dimensional embedding model |
 | Ollama *(Phase 5, optional)* | MIT | Local LLM runner; verify each downloaded model's license (e.g., Llama Community License, Apache-2.0) before commercial use. |

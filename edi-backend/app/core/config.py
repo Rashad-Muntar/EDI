@@ -6,6 +6,11 @@ from typing import Literal
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
+EMBEDDING_REVISION = "1110a243fdf4706b3f48f1d95db1a4f5529b4d41"
+EMBEDDING_DIMENSIONS = 384
+MAX_CHUNK_TOKENS = 254
+
 
 class Settings(BaseSettings):
     """Externalized application configuration loaded from environment variables."""
@@ -48,7 +53,11 @@ class Settings(BaseSettings):
     local_storage_path: str = "/data/storage"
     max_upload_size_mb: int = Field(default=25, ge=1, le=25)
 
-    embedding_provider: Literal["fake", "sentence_transformers"] = "fake"
+    embedding_model: str = EMBEDDING_MODEL
+    embedding_revision: str = EMBEDDING_REVISION
+    embedding_cache_path: str | None = None
+    chunk_size_tokens: int = Field(default=192, ge=1, le=MAX_CHUNK_TOKENS)
+    chunk_overlap_tokens: int = Field(default=32, ge=0)
     llm_provider: Literal["fake", "ollama"] = "fake"
     ollama_base_url: str = "http://localhost:11434"
     ollama_model: str = "llama3.2:3b"
@@ -66,6 +75,12 @@ class Settings(BaseSettings):
         if level not in {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}:
             raise ValueError(f"Unsupported log level: {value}")
         return level
+
+    @model_validator(mode="after")
+    def validate_chunk_overlap(self) -> Settings:
+        if self.chunk_overlap_tokens >= self.chunk_size_tokens:
+            raise ValueError("CHUNK_OVERLAP_TOKENS must be less than CHUNK_SIZE_TOKENS.")
+        return self
 
     @model_validator(mode="after")
     def validate_secret_strength(self) -> Settings:

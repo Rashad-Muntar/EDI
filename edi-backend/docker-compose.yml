@@ -37,7 +37,6 @@ services:
       - "8000:8000"
     volumes:
       - .:/app
-      - /app/.venv
       - document_storage:/data/storage
     depends_on:
       postgres:
@@ -48,11 +47,12 @@ services:
   worker:
     build:
       context: .
-    command: ["celery", "-A", "app.worker.celery_app:celery_app", "worker", "--loglevel=info"]
+    command:
+      ["celery", "-A", "app.worker.celery_app:celery_app", "worker", "--loglevel=info",
+       "--concurrency=${WORKER_CONCURRENCY:-1}"]
     env_file: .env
     volumes:
       - .:/app
-      - /app/.venv
       - document_storage:/data/storage
     depends_on:
       postgres:
