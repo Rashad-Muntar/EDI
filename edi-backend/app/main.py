@@ -13,6 +13,7 @@ from app.core.middleware import RequestContextMiddleware
 from app.db.session import dispose_engine
 from app.modules.auth.router import router as auth_router
 from app.modules.documents.router import router as documents_router
+from app.modules.evaluation.router import router as evaluation_router
 from app.modules.health.router import router as health_router
 from app.modules.ingestion.router import router as ingestion_router
 from app.modules.knowledge.router import router as knowledge_router
@@ -60,6 +61,7 @@ def create_app() -> FastAPI:
     app.include_router(ingestion_router, prefix=api_prefix)
     app.include_router(retrieval_router, prefix=api_prefix)
     app.include_router(knowledge_router, prefix=api_prefix)
+    app.include_router(evaluation_router, prefix=api_prefix)
     app.include_router(users_router, prefix=api_prefix)
 
     return app

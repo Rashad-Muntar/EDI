@@ -41,6 +41,8 @@ async def test_schema_creates_all_tables() -> None:
             "conversations",
             "conversation_turns",
             "message_evidence",
+            "evaluation_runs",
+            "evaluation_results",
             "auth_sessions",
             "audit_events",
         }

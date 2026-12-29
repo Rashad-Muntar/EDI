@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Annotated, Protocol
 
 import httpx
@@ -29,12 +30,21 @@ class AnswerModel(Protocol):
     async def select_evidence(self, input_json: str) -> list[int]: ...
 
 
+@dataclass(frozen=True)
+class GenerationUsage:
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    runtime_ms: float | None = None
+
+
 class OllamaAnswerModel:
     def __init__(self, base_url: str, model: str) -> None:
         self.base_url = base_url
         self.model = model
+        self.usage = GenerationUsage()
 
     async def select_evidence(self, input_json: str) -> list[int]:
+        self.usage = GenerationUsage()
         payload = {
             "model": self.model,
             "stream": False,
@@ -66,6 +76,18 @@ class OllamaAnswerModel:
                 "The local answer model is unavailable.", code="ANSWER_MODEL_UNAVAILABLE"
             ) from None
 
+        prompt_tokens = data.get("prompt_eval_count")
+        answer_tokens = data.get("eval_count")
+        duration = data.get("total_duration")
+        self.usage = GenerationUsage(
+            input_tokens=prompt_tokens
+            if type(prompt_tokens) is int and prompt_tokens >= 0
+            else None,
+            output_tokens=answer_tokens
+            if type(answer_tokens) is int and answer_tokens >= 0
+            else None,
+            runtime_ms=duration / 1_000_000 if type(duration) is int and duration >= 0 else None,
+        )
         if data.get("done_reason") != "length":
             try:
                 return EvidenceSelections.model_validate_json(content).selected_ids

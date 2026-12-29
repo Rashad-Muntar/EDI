@@ -69,6 +69,8 @@ def test_alembic_upgrade_downgrade_upgrade_cycle(tmp_path: Path) -> None:
             "conversations",
             "conversation_turns",
             "message_evidence",
+            "evaluation_runs",
+            "evaluation_results",
             "auth_sessions",
             "audit_events",
             "alembic_version",
@@ -97,6 +99,8 @@ def test_alembic_upgrade_downgrade_upgrade_cycle(tmp_path: Path) -> None:
             tuple(key["constrained_columns"])
             for key in inspect(sync_engine).get_foreign_keys("message_evidence")
         } == {("organization_id", "turn_id"), ("organization_id", "document_id")}
+        run_alembic("downgrade", "0008_conversation_history")
+        assert "evaluation_runs" not in inspect(sync_engine).get_table_names()
         run_alembic("downgrade", "0007_document_index")
         assert "conversations" not in inspect(sync_engine).get_table_names()
         run_alembic("downgrade", "0006_digital_ingestion")

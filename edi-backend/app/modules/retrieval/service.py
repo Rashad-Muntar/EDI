@@ -48,6 +48,7 @@ def _search_statement(
     org_id: uuid.UUID,
     request: SearchRequest,
     vector: list[float] | None,
+    document_ids: frozenset[uuid.UUID] | None,
 ) -> Select[uuid.UUID, str | None, int, int, int | None, int, int, str, datetime]:
     chunk = DocumentChunk
     # Apply the content ACL inside each candidate query, before limits or fusion.
@@ -66,6 +67,8 @@ def _search_statement(
             else request.limit
         )
     )
+    if document_ids is not None:
+        candidates = candidates.where(chunk.document_id.in_(sorted(document_ids)))
     rankings = []
     if request.mode != "semantic":
         english: ColumnElement[str] = literal_column("'english'::regconfig")
@@ -81,6 +84,8 @@ def _search_statement(
     if vector is not None:
         distance = chunk.embedding.cosine_distance(vector)
         nearest = candidates.add_columns(distance.label("relevance")).order_by(distance)
+        if document_ids is not None:
+            nearest = nearest.order_by(chunk.document_id, chunk.position)
         rankings.append(_rank_candidates(nearest, descending=False))
 
     ranked = (union_all(*rankings) if len(rankings) > 1 else rankings[0]).subquery()
@@ -162,7 +167,12 @@ async def load_readable_search_hits(
 
 
 async def search_documents(
-    db: AsyncSession, *, actor: AuthContext, org_id: uuid.UUID, request: SearchRequest
+    db: AsyncSession,
+    *,
+    actor: AuthContext,
+    org_id: uuid.UUID,
+    request: SearchRequest,
+    document_ids: frozenset[uuid.UUID] | None = None,
 ) -> list[SearchHit]:
     scope = document_content_scope(actor, org_id)
     if "\x00" in request.query:
@@ -176,7 +186,7 @@ async def search_documents(
             vector = await run_in_threadpool(embed_search_query, request.query)
             # Let pgvector continue scanning when the ACL excludes nearer candidates.
             await db.execute(text("SET LOCAL hnsw.iterative_scan = strict_order"))
-        rows = await db.execute(_search_statement(scope, org_id, request, vector))
+        rows = await db.execute(_search_statement(scope, org_id, request, vector, document_ids))
     except IndexingError as exc:
         if exc.code == "EMBEDDING_INPUT_LIMIT":
             raise ValidationError("Search query exceeds the embedding token limit.") from None

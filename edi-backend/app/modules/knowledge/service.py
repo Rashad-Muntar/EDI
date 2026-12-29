@@ -105,6 +105,20 @@ async def answer_question(
         )
     finally:
         logger.info("question_retrieval", duration_ms=round((perf_counter() - started) * 1000, 2))
+    return await answer_from_hits(
+        db, actor=actor, org_id=org_id, question=question, model=model, hits=hits
+    )
+
+
+async def answer_from_hits(
+    db: AsyncSession,
+    *,
+    actor: AuthContext,
+    org_id: uuid.UUID,
+    question: str,
+    model: AnswerModel,
+    hits: list[SearchHit],
+) -> GroundedAnswer:
     if not hits:
         return GroundedAnswer(insufficient_evidence())
 

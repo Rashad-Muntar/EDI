@@ -4,6 +4,7 @@ from app.db.base import Base
 from app.modules.audit.models import AuditEvent
 from app.modules.auth.models import AuthSession
 from app.modules.documents.models.document import Document, DocumentPermission
+from app.modules.evaluation.models import EvaluationResult, EvaluationRun
 from app.modules.ingestion.models import DocumentChunk, ExtractedPage, ProcessingJob
 from app.modules.knowledge.models import Conversation, ConversationTurn, MessageEvidence
 from app.modules.organizations.models import Organization, OrganizationMembership
@@ -18,6 +19,8 @@ __all__ = [
     "Document",
     "DocumentChunk",
     "DocumentPermission",
+    "EvaluationResult",
+    "EvaluationRun",
     "ExtractedPage",
     "MessageEvidence",
     "Organization",

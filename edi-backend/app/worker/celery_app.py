@@ -9,9 +9,10 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.config import get_settings
 from app.core.logging import correlation_id_ctx
-from app.db.session import dispose_engine, get_session_factory
+from app.db.session import dispose_engine, get_engine, get_session_factory
 
 INGESTION_TASK = "ingestion.process_document"
+EVALUATION_TASK = "evaluation.run_comparison"
 WORKER_TIME_LIMIT = 120
 
 settings = get_settings()
@@ -76,3 +77,27 @@ def process_document(
         correlation_id_ctx.reset(correlation)
     if delay is not None:
         raise task.retry(countdown=delay, max_retries=3)
+
+
+@celery_app.task(name=EVALUATION_TASK, ignore_result=True)
+def run_evaluation(organization_id: str, run_id: str) -> None:
+    from app.modules.evaluation.runner import BenchmarkModel, execute_comparison
+
+    async def run() -> None:
+        try:
+            async with get_session_factory()() as session:
+                await execute_comparison(
+                    session,
+                    get_engine(),
+                    org_id=uuid.UUID(organization_id),
+                    run_id=uuid.UUID(run_id),
+                    model=BenchmarkModel(settings.ollama_base_url, settings.ollama_model),
+                )
+        finally:
+            await dispose_engine()
+
+    correlation = correlation_id_ctx.set(run_id)
+    try:
+        asyncio.run(run())
+    finally:
+        correlation_id_ctx.reset(correlation)
