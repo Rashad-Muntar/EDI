@@ -33,10 +33,15 @@ def test_alembic_upgrade_downgrade_upgrade_cycle(tmp_path: Path) -> None:
             "users",
             "organization_memberships",
             "organization_invitations",
+            "documents",
             "auth_sessions",
             "audit_events",
             "alembic_version",
         }.issubset(tables_after_up)
+
+        run_alembic("downgrade", "0002_organization_invitations")
+        assert "documents" not in inspect(sync_engine).get_table_names()
+        assert "organization_invitations" in inspect(sync_engine).get_table_names()
 
         run_alembic("downgrade", "0001_initial_auth_and_orgs")
         assert "organization_invitations" not in inspect(sync_engine).get_table_names()

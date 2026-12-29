@@ -46,7 +46,7 @@ class Settings(BaseSettings):
 
     storage_backend: Literal["local", "s3"] = "local"
     local_storage_path: str = "/data/storage"
-    max_upload_size_mb: int = Field(default=25, ge=1, le=500)
+    max_upload_size_mb: int = Field(default=25, ge=1, le=25)
 
     embedding_provider: Literal["fake", "sentence_transformers"] = "fake"
     llm_provider: Literal["fake", "ollama"] = "fake"

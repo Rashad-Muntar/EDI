@@ -22,6 +22,7 @@ This document tracks open-source dependencies, infrastructure images, and planne
 | Tailwind CSS v4 | MIT | CSS utility framework |
 | Tesseract OCR | Apache-2.0 | Local OCR (English pack in worker image) |
 | python-docx *(Phase 3)* | MIT | DOCX text extraction |
+| pypdf | BSD-3-Clause | Local PDF upload validation |
 | PyMuPDF *(Phase 3, planned)* | **AGPL-3.0** | Commercial closed-source redistribution requires a commercial Artifex license or switching to `pypdf`/`pdfplumber` (BSD/MIT). Acceptable for local/portfolio evaluation. |
 | Sentence Transformers *(Phase 4, planned)* | Apache-2.0 | Individual embedding model weights have their own licenses; record exact model license before production use. |
 | Ollama *(Phase 5, optional)* | MIT | Local LLM runner; verify each downloaded model's license (e.g., Llama Community License, Apache-2.0) before commercial use. |

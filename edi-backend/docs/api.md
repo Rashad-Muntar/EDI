@@ -1,4 +1,4 @@
-# API Reference (Phase 1)
+# API Reference
 
 Interactive OpenAPI documentation is served automatically at `/docs` and `/openapi.json` when running the FastAPI server.
 
@@ -53,3 +53,19 @@ Invitation administration requires an Organization Admin for the target organiza
 - `GET /organizations/{org_id}/users/invitations` — List invitations with `limit` and `offset`, including pending, accepted, revoked and expired status. The creation response is the only response containing a token.
 - `DELETE /organizations/{org_id}/users/invitations/{invitation_id}` — Revoke a pending invitation. Returns `204` for successful or repeated revocation.
 - `POST /organizations/{org_id}/users/invitations/accept` — Submit the token and password in the JSON request body. A new user supplies `full_name` and chooses a password of at least 10 characters. An existing user supplies their current password. Successful acceptance adds the assigned membership, consumes the token and returns `200`. Users can then sign in through the regular login endpoint. Invalid, expired, revoked, used or wrong-organization tokens return `404`.
+
+### Document uploads
+
+`POST /organizations/{org_id}/documents?filename=handbook.pdf` accepts one file as the request body. Send a Bearer access token for an active member of the organization. Use `application/pdf` for PDF or `application/vnd.openxmlformats-officedocument.wordprocessingml.document` for DOCX. The maximum is 25 MB (26,214,400 bytes).
+
+```sh
+curl --request POST \
+  --header "Authorization: Bearer $ACCESS_TOKEN" \
+  --header "Content-Type: application/pdf" \
+  --data-binary @handbook.pdf \
+  "http://localhost:8000/api/v1/organizations/$ORG_ID/documents?filename=handbook.pdf"
+```
+
+A successful upload returns `201` with `{"id":"<document UUID>","status":"uploaded"}` after saving the original to the private `document_storage` Docker volume and its metadata to PostgreSQL. This milestone covers FR-017–021. Queueing and ingestion follow in a later milestone. Uploads start with a private access policy.
+
+Unsupported types and mismatched extensions return `415`. Invalid filenames and malformed, unreadable, or empty documents return `422`. Files over the limit return `413`. DOCX archives are limited to 100 MiB when expanded, and package metadata XML parts are limited to 1 MiB each.
