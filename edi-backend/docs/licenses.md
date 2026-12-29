@@ -21,6 +21,7 @@ This document tracks open-source dependencies, infrastructure images, and planne
 | React / React Router / Vite | MIT | Frontend framework & bundler |
 | Tailwind CSS v4 | MIT | CSS utility framework |
 | Tesseract OCR | Apache-2.0 | Local OCR (English pack in worker image) |
+| Poppler (`poppler-utils`) | GPL-2 or GPL-3 | Local PDF page rendering with `pdftoppm`. Debian package notices are included at `/usr/share/doc/poppler-utils/copyright`. |
 | python-docx *(Phase 3)* | MIT | DOCX text extraction |
 | pypdf | BSD-3-Clause | Local PDF upload validation |
 | PyMuPDF *(Phase 3, planned)* | **AGPL-3.0** | Commercial closed-source redistribution requires a commercial Artifex license or switching to `pypdf`/`pdfplumber` (BSD/MIT). Acceptable for local/portfolio evaluation. |

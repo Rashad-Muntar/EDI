@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import zlib
+from contextlib import closing
 from dataclasses import dataclass
 from io import StringIO
 from typing import BinaryIO
@@ -11,8 +12,10 @@ from pypdf import PdfReader
 from pypdf.errors import PdfReadError
 
 from app.modules.documents.models.validation import DOCX, PDF, docx_document_part
+from app.modules.ingestion.ocr import OcrError, recognize_pdf_pages
 
 MAX_TEXT_CHARACTERS = 25 * 1024 * 1024
+MIN_NATIVE_PDF_CHARACTERS = 20
 WORD_NAMESPACES = {
     "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
     "http://purl.oclc.org/ooxml/wordprocessingml/main",
@@ -70,6 +73,7 @@ def _pdf_pages(file: BinaryIO) -> list[PageText]:
     if reader.is_encrypted:
         raise ExtractionError("INVALID_ORIGINAL")
     pages = []
+    scan_pages = []
     length = 0
     for page_number, page in enumerate(reader.pages, start=1):
         text = (page.extract_text() or "").replace("\x00", "").strip()
@@ -77,8 +81,22 @@ def _pdf_pages(file: BinaryIO) -> list[PageText]:
         if length > MAX_TEXT_CHARACTERS:
             raise ExtractionError("EXTRACTED_TEXT_LIMIT")
         pages.append(PageText(page_number, text))
+        if sum(char.isalnum() for char in text) < MIN_NATIVE_PDF_CHARACTERS and len(page.images):
+            scan_pages.append(page_number)
+
+    if scan_pages:
+        recognitions = recognize_pdf_pages(file, scan_pages, text_limit=MAX_TEXT_CHARACTERS)
+        with closing(recognitions) as scans:
+            for page_number, text in scans:
+                native = pages[page_number - 1].text
+                if sum(char.isalnum() for char in text) > sum(char.isalnum() for char in native):
+                    length += len(text) - len(native)
+                    if length > MAX_TEXT_CHARACTERS:
+                        raise ExtractionError("EXTRACTED_TEXT_LIMIT")
+                    pages[page_number - 1] = PageText(page_number, text)
+
     if not any(page.text for page in pages):
-        raise ExtractionError("OCR_REQUIRED")
+        raise ExtractionError("NO_EXTRACTABLE_TEXT")
     return pages
 
 
@@ -97,6 +115,8 @@ def extract_text(file: BinaryIO, content_type: str) -> list[PageText]:
             if not text:
                 raise ExtractionError("NO_EXTRACTABLE_TEXT")
             return [PageText(None, text)]
+    except OcrError as exc:
+        raise ExtractionError(exc.code) from None
     except (
         BadZipFile,
         ElementTree.ParseError,

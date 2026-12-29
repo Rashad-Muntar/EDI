@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import subprocess
 import uuid
 from io import BytesIO
 from pathlib import Path
@@ -8,8 +9,8 @@ from unittest.mock import Mock
 import httpx
 import pytest
 from kombu.exceptions import OperationalError
-from pypdf import PdfWriter
-from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+from pypdf import PdfReader, PdfWriter
+from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject, NumberObject
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -18,6 +19,7 @@ from app.db.base import utcnow
 from app.db.models import AuditEvent, Document, ExtractedPage, ProcessingJob
 from app.modules.documents.models.validation import DOCX, PDF
 from app.modules.documents.storage import LocalOriginalFileStorage
+from app.modules.ingestion import ocr
 from app.modules.ingestion.models import JobStatus
 from app.modules.ingestion.service import DISPATCH_GRACE, WORKER_LEASE, Delivery, process_delivery
 from app.worker.celery_app import INGESTION_TASK, celery_app
@@ -186,7 +188,7 @@ async def test_worker_failure_has_bounded_retries_and_admin_retry_fences_old_mes
     assert audit is not None and audit.target_id == str(retried.job_id)
 
 
-async def test_broker_failure_and_ocr_only_document_have_safe_distinct_outcomes(
+async def test_broker_failure_and_textless_document_have_safe_distinct_outcomes(
     client: httpx.AsyncClient,
     db_session: AsyncSession,
     test_settings: Settings,
@@ -212,7 +214,7 @@ async def test_broker_failure_and_ocr_only_document_have_safe_distinct_outcomes(
     assert (await client.post(f"{path}/retry", headers=admin)).status_code == 202
     await process_delivery(db_session, _delivery(publisher), storage_path=tmp_path)
     failed = (await client.get(path, headers=admin)).json()
-    assert failed["failure_code"] == "OCR_REQUIRED" and not failed["can_retry"]
+    assert failed["failure_code"] == "NO_EXTRACTABLE_TEXT" and not failed["can_retry"]
     assert failed["attempts"] == 1 and failed["status"] == "failed"
     assert (await client.post(f"{path}/retry", headers=admin)).status_code == 409
     assert len(list(tmp_path.iterdir())) == 1
@@ -276,3 +278,180 @@ async def test_existing_upload_and_stalled_dispatch_can_be_recovered(
     await process_delivery(db_session, recovered, storage_path=tmp_path)
     result = (await client.get(f"{jobs_path}/{job_id}", headers=admin)).json()
     assert result["status"] == "succeeded" and result["attempts"] == 2
+
+
+def _add_image_page(writer: PdfWriter, *, sparse_text: bool = False) -> None:
+    if sparse_text:
+        page = writer.add_page(PdfReader(BytesIO(_text_pdf())).pages[0])
+    else:
+        page = writer.add_blank_page(100, 100)
+    resources = page.get("/Resources", DictionaryObject()).get_object()
+    picture = DecodedStreamObject()
+    picture.update(
+        {
+            NameObject("/Type"): NameObject("/XObject"),
+            NameObject("/Subtype"): NameObject("/Image"),
+            NameObject("/Width"): NumberObject(2),
+            NameObject("/Height"): NumberObject(2),
+            NameObject("/BitsPerComponent"): NumberObject(8),
+            NameObject("/ColorSpace"): NameObject("/DeviceGray"),
+        }
+    )
+    picture.set_data(b"\x00\xff\xff\x00")
+    resources[NameObject("/XObject")] = DictionaryObject(
+        {
+            NameObject("/Scan"): writer._add_object(picture),
+        }
+    )
+    page[NameObject("/Resources")] = resources
+    stream = DecodedStreamObject()
+    draw = b"q 72 0 0 72 0 0 cm /Scan Do Q"
+    native = page.get_contents() if sparse_text else None
+    stream.set_data((native.get_data() + b"\n" if native is not None else b"") + draw)
+    page.replace_contents(stream)
+
+
+def _scan_pdf(mixed: bool) -> bytes:
+    writer = PdfWriter()
+    _add_image_page(writer)
+    if mixed:
+        writer.add_page(PdfReader(BytesIO(_text_pdf())).pages[1])
+        writer.add_blank_page(100, 100)
+    _add_image_page(writer, sparse_text=mixed)
+    result = BytesIO()
+    writer.write(result)
+    return result.getvalue()
+
+
+@pytest.mark.parametrize("mixed", [False, True])
+async def test_worker_recognizes_scan_pages_and_retains_pdf_page_numbers(
+    client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    test_settings: Settings,
+    seed_data: dict[str, object],
+    tmp_path: Path,
+    publisher: Mock,
+    monkeypatch: pytest.MonkeyPatch,
+    mixed: bool,
+) -> None:
+    org_id = _org_id(seed_data["org_a"])
+    test_settings.local_storage_path = str(tmp_path)
+    owner = await _login(client, "emp@acme.example.com")
+    admin = await _login(client, "admin@acme.example.com")
+    original = _scan_pdf(mixed)
+    rendered = []
+    scratch = []
+
+    def run_tool(command, *, cwd, **options):
+        scratch.append(cwd)
+        assert options["check"] and options["timeout"] > 0
+        assert options["stderr"] == subprocess.DEVNULL
+        if command[0] == "pdftoppm":
+            number = int(command[command.index("-f") + 1])
+            assert command[command.index("-l") + 1] == str(number)
+            assert (cwd / "original.pdf").read_bytes() == original
+            assert not list(cwd.glob("*.pgm"))
+            rendered.append(number)
+            (cwd / f"{command[-1]}.pgm").write_bytes(b"image")
+        else:
+            assert command[-2:] == ["-l", "eng"]
+            assert options["env"]["OMP_THREAD_LIMIT"] == "1"
+            assert (cwd / command[1]).is_file()
+            (cwd / f"{command[2]}.txt").write_text(
+                f"Recognized words from scanned page {rendered[-1]}", encoding="utf-8"
+            )
+
+    monkeypatch.setattr(ocr.subprocess, "run", run_tool)
+    document_id = await _upload(client, org_id, owner, PDF, original)
+    delivery = _delivery(publisher)
+    job_path = f"/api/v1/organizations/{org_id}/ingestion/jobs/{delivery.job_id}"
+    if not mixed:
+        # An existing scan may already have failed while the worker was digital-only.
+        legacy_job = await db_session.get(ProcessingJob, delivery.job_id)
+        assert legacy_job is not None
+        legacy_job.status = JobStatus.FAILED
+        legacy_job.failure_code = "OCR_REQUIRED"
+        await db_session.commit()
+        assert (await client.get(job_path, headers=admin)).json()["can_retry"]
+        assert (await client.post(f"{job_path}/retry", headers=admin)).status_code == 202
+        retried = _delivery(publisher)
+        assert retried.generation == delivery.generation + 1
+        delivery = retried
+    await process_delivery(db_session, delivery, storage_path=tmp_path)
+    expected = [(1, "Recognized words from scanned page 1")]
+    if mixed:
+        expected += [
+            (2, "Second digital page"),
+            (3, ""),
+            (4, "Recognized words from scanned page 4"),
+        ]
+    else:
+        expected += [(2, "Recognized words from scanned page 2")]
+
+    pages = (await db_session.scalars(select(ExtractedPage).order_by(ExtractedPage.position))).all()
+    assert [(page.page_number, page.text) for page in pages] == expected
+    assert [page.position for page in pages] == list(range(1, len(expected) + 1))
+    assert all(page.document_id == document_id for page in pages)
+    assert rendered == ([1, 4] if mixed else [1, 2])
+    assert scratch and all(not directory.exists() for directory in scratch)
+    job = await client.get(job_path, headers=admin)
+    assert job.json()["status"] == "succeeded"
+
+
+@pytest.mark.parametrize(
+    ("tool", "error_type", "failure_code", "can_retry"),
+    [
+        ("pdftoppm", FileNotFoundError, "OCR_UNAVAILABLE", True),
+        ("pdftoppm", subprocess.CalledProcessError, "OCR_RENDER_FAILED", False),
+        ("tesseract", subprocess.CalledProcessError, "OCR_FAILED", True),
+        ("tesseract", subprocess.TimeoutExpired, "OCR_TIMEOUT", True),
+    ],
+)
+async def test_worker_reports_safe_ocr_failures_without_storing_partial_text(
+    client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    test_settings: Settings,
+    seed_data: dict[str, object],
+    tmp_path: Path,
+    publisher: Mock,
+    monkeypatch: pytest.MonkeyPatch,
+    tool: str,
+    error_type: type[Exception],
+    failure_code: str,
+    can_retry: bool,
+) -> None:
+    org_id = _org_id(seed_data["org_a"])
+    test_settings.local_storage_path = str(tmp_path)
+    owner = await _login(client, "emp@acme.example.com")
+    admin = await _login(client, "admin@acme.example.com")
+    secret = "private OCR diagnostic and document text"
+    scratch = []
+
+    def run_tool(command, *, cwd, **options):
+        scratch.append(cwd)
+        if command[0] == tool:
+            if error_type is FileNotFoundError:
+                raise FileNotFoundError(secret)
+            if error_type is subprocess.TimeoutExpired:
+                raise subprocess.TimeoutExpired(command, 1, stderr=secret.encode())
+            raise subprocess.CalledProcessError(2, command, stderr=secret.encode())
+        (cwd / f"{command[-1]}.pgm").write_bytes(b"image")
+
+    monkeypatch.setattr(ocr.subprocess, "run", run_tool)
+    original = _scan_pdf(mixed=True)
+    await _upload(client, org_id, owner, PDF, original)
+    delivery = _delivery(publisher)
+    await process_delivery(db_session, delivery, storage_path=tmp_path)
+    status = await client.get(
+        f"/api/v1/organizations/{org_id}/ingestion/jobs/{delivery.job_id}", headers=admin
+    )
+    assert status.status_code == 200
+    assert status.json()["status"] == "failed"
+    assert status.json()["failure_code"] == failure_code
+    assert status.json()["can_retry"] is can_retry
+    assert secret not in status.text and str(tmp_path) not in status.text
+    assert publisher.call_count == 1
+    assert (await db_session.scalars(select(ExtractedPage))).all() == []
+    assert scratch and all(not directory.exists() for directory in scratch)
+    (stored,) = tmp_path.iterdir()
+    assert stored.read_bytes() == original

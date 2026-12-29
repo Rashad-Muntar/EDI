@@ -36,6 +36,10 @@ RETRYABLE_FAILURES = {
     "ORIGINAL_UNAVAILABLE",
     "WORKER_INTERRUPTED",
     "PROCESSING_TIMEOUT",
+    "OCR_REQUIRED",
+    "OCR_UNAVAILABLE",
+    "OCR_TIMEOUT",
+    "OCR_FAILED",
 }
 FAILURE_MESSAGES = {
     "QUEUE_UNAVAILABLE": "The queue was unavailable. Retry when the queue is ready.",
@@ -45,8 +49,12 @@ FAILURE_MESSAGES = {
     "WORKER_INTERRUPTED": "The worker stopped before completing extraction.",
     "PROCESSING_TIMEOUT": "Text extraction exceeded the worker time limit.",
     "INVALID_ORIGINAL": "The file could not be read as a supported PDF or DOCX.",
-    "OCR_REQUIRED": "This PDF has no extractable text and requires OCR.",
-    "NO_EXTRACTABLE_TEXT": "This DOCX has no extractable text.",
+    "OCR_REQUIRED": "This PDF was processed before OCR was available. Retry the job to use OCR.",
+    "OCR_UNAVAILABLE": "The worker's OCR tools or temporary storage are unavailable.",
+    "OCR_TIMEOUT": "Page rendering or text recognition exceeded its time limit.",
+    "OCR_RENDER_FAILED": "A scanned PDF page could not be rendered.",
+    "OCR_FAILED": "The worker could not run text recognition on a scanned page.",
+    "NO_EXTRACTABLE_TEXT": "The document has no extractable text.",
     "EXTRACTED_TEXT_LIMIT": "The document exceeds the extraction text limit.",
 }
 logger = get_logger(__name__)

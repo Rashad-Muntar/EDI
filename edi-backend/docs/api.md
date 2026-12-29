@@ -95,7 +95,9 @@ Changes to uploader ownership return `409`. Documents and recipient IDs outside 
 
 ### Digital extraction jobs
 
-The Celery worker reads originals from the shared Docker volume. It extracts text from digital PDF pages and from the main Word document in DOCX files. PDF results retain their original page numbers. Jobs expose `queued`, `processing`, `succeeded`, and `failed`. A successful extraction leaves the document at `uploaded` until indexing is available. A PDF with no extractable text fails with `OCR_REQUIRED` until OCR is implemented.
+The Celery worker reads originals from the shared Docker volume. It extracts native PDF text and text from the main Word document in DOCX files. PDF pages with images and fewer than 20 alphanumeric characters in their native text are eligible for English OCR. Poppler renders one page at a time and Tesseract recognizes the rendered text. Native and recognized text keep their original PDF page numbers. Blank pages without images keep an empty page record. A document with no usable text fails with `NO_EXTRACTABLE_TEXT`.
+
+Jobs expose `queued`, `processing`, `succeeded`, and `failed`. Successful extraction leaves the document at `uploaded` until indexing is available.
 
 Only active Organization Admins of the owning organization can use the job endpoints.
 
@@ -104,4 +106,4 @@ Only active Organization Admins of the owning organization can use the job endpo
 - `POST /organizations/{org_id}/ingestion/jobs` with `{"document_id":"<document UUID>"}` queues an existing upload that predates ingestion. It returns the job ID with `202`. A repeated request returns the existing job ID.
 - `POST /organizations/{org_id}/ingestion/jobs/{job_id}/retry` records and requeues an eligible failure. It returns `202` when dispatched, `409` when the job is ineligible, and `503` when the broker is unavailable.
 
-Transient original-file failures receive at most three attempts per run. A failed broker handoff or an interrupted job can be retried. Unconfirmed handoffs are eligible after one minute, confirmed queued jobs after fifteen minutes without a claim, and interrupted worker claims after 150 seconds. Malformed and OCR-only originals require an input or capability change. Failures preserve the original and job responses omit extracted text and storage paths.
+Transient original-file failures receive at most three attempts per run. A failed broker handoff or an interrupted job can be retried. Unconfirmed handoffs are eligible after one minute, confirmed queued jobs after fifteen minutes without a claim, and interrupted worker claims after 150 seconds. OCR tool unavailability, recognition errors, and page timeouts are eligible for an admin retry. Failed jobs recorded with `OCR_REQUIRED` before OCR was available can also be retried. A page that cannot be rendered returns `OCR_RENDER_FAILED`. Worker responses omit tool output, recognized text, and storage paths. A failed extraction preserves the original and publishes no partial text.
