@@ -101,7 +101,7 @@ use:
 -   Windows 11 with WSL2 or Linux.
 -   Docker and Docker Compose.
 -   Python and FastAPI.
--   Node.js and React.
+-   Node.js, TypeScript, and Vite.
 -   PostgreSQL with pgvector.
 -   Redis-compatible queue/cache service.
 -   Locally hosted embedding and LLM models.
@@ -1658,7 +1658,7 @@ database design.
 
 ### 9.1 User interface
 
-The React application shall provide:
+The vanilla TypeScript application built with Vite shall provide the following:
 
 -   Authentication screens.
 -   Organization and user administration.
@@ -1749,7 +1749,7 @@ requirement to use every tool regardless of fit.
   -----------------------------------------------------------------------
   Capability              Recommended choice      Reason / trade-off
   ----------------------- ----------------------- -----------------------
-  Frontend                React + TypeScript +    Mature ecosystem and no
+  Frontend                Vanilla TypeScript +    Mature ecosystem and no
                           Vite                    license fee
 
   Backend                 Python + FastAPI        Strong Python AI

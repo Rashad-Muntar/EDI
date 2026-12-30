@@ -6,7 +6,7 @@
 
 ## 1. Architectural decision
 
-The implementation follows a modular monolith. The system has one backend codebase containing clearly bounded business modules. The FastAPI API and background workers run as separate processes from that codebase. The frontend is a React application. Data is stored in PostgreSQL, with pgvector and native full-text search. AI inference runs locally by default.
+The implementation follows a modular monolith. The system has one backend codebase containing clearly bounded business modules. The FastAPI API and background workers run as separate processes from that codebase. The frontend uses vanilla TypeScript and Vite. Data is stored in PostgreSQL, with pgvector and native full-text search. AI inference runs locally by default.
 
 This is the intended baseline derived from the BRD, SRS and existing project direction. It is not a claim that the current repository already implements every component. Decisions identified as provisional in the source documents remain provisional until confirmed by the owner.
 
@@ -24,7 +24,7 @@ This is the intended baseline derived from the BRD, SRS and existing project dir
 ```text
 Employees / Organization Admins / Platform Super Admins
                           |
-                     React UI
+                     TypeScript UI
                           |
                 Versioned FastAPI REST API
                           |
@@ -48,7 +48,7 @@ The diagram describes responsibilities and data flow. Providers and workers may 
 
 | Component | Responsibility |
 | --- | --- |
-| React | Authentication, administration, document library, search, question answering, history, processing and evaluation views specified by SRS Section 9.1 |
+| TypeScript and Vite | Authentication, administration, document library, search, question answering, history, processing and evaluation views specified by SRS Section 9.1 |
 | FastAPI | REST API, validation, authenticated request context, authorization and coordination of module use cases |
 | PostgreSQL | Organizations, membership, documents, permissions, chunk provenance, vectors, full-text indexes, conversations and required evaluation/processing data |
 | Original-file storage | Durable original files, addressed by storage metadata; no public file exposure |
@@ -65,7 +65,7 @@ Use currently approved dependencies and pinned versions in project configuration
 | Capability | Baseline / choice | Status |
 | --- | --- | --- |
 | Backend | Python, FastAPI | Established project direction |
-| Frontend | React | Specified; TypeScript/Vite are SRS recommendations, use the existing approved setup |
+| Frontend | Vanilla TypeScript and Vite | Approved existing setup |
 | Persistence | PostgreSQL, SQLAlchemy, Alembic | Established project direction; preserve current migrations |
 | Vector + keyword search | pgvector, PostgreSQL full-text search | Specified architecture |
 | File storage | Local filesystem behind the required storage boundary | Local development baseline; no extra object-store service |
