@@ -1,0 +1,55 @@
+{
+  "password": "EdiLocalTest123!",
+  "organizations": {
+    "edi-test-acme": "EDI Test Acme",
+    "edi-test-beacon": "EDI Test Beacon"
+  },
+  "users": {
+    "platform_super_admin": {
+      "email": "edi-test-super@example.com",
+      "full_name": "Test Platform Super Admin",
+      "is_super_admin": true
+    },
+    "organization_admin": {
+      "email": "edi-test-admin@example.com",
+      "full_name": "Test Organization Admin",
+      "memberships": {
+        "edi-test-acme": {"role": "org_admin"}
+      }
+    },
+    "employee": {
+      "email": "edi-test-employee@example.com",
+      "full_name": "Test Employee",
+      "memberships": {
+        "edi-test-acme": {"role": "employee"}
+      }
+    },
+    "multi_organization_user": {
+      "email": "edi-test-multi@example.com",
+      "full_name": "Test Multi-Organization User",
+      "memberships": {
+        "edi-test-acme": {"role": "employee"},
+        "edi-test-beacon": {"role": "org_admin"}
+      }
+    },
+    "inactive_user": {
+      "email": "edi-test-inactive@example.com",
+      "full_name": "Test Inactive User",
+      "is_active": false,
+      "memberships": {
+        "edi-test-acme": {"role": "employee"}
+      }
+    },
+    "inactive_membership": {
+      "email": "edi-test-inactive-membership@example.com",
+      "full_name": "Test Inactive Membership",
+      "memberships": {
+        "edi-test-acme": {"role": "employee", "is_active": false}
+      }
+    },
+    "no_membership": {
+      "email": "edi-test-no-membership@example.com",
+      "full_name": "Test User Without Membership"
+    }
+  }
+}
