@@ -6,6 +6,7 @@ from typing import Any
 from sqlalchemy import (
     JSON,
     CheckConstraint,
+    ForeignKey,
     ForeignKeyConstraint,
     Index,
     String,
@@ -23,12 +24,6 @@ ACTIVE_RUNS = text("status IN ('queued', 'running')")
 class EvaluationRun(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "evaluation_runs"
     __table_args__ = (
-        ForeignKeyConstraint(
-            ["organization_id", "requested_by"],
-            ["organization_memberships.organization_id", "organization_memberships.user_id"],
-            name="fk_evaluation_runs_requester",
-            ondelete="CASCADE",
-        ),
         UniqueConstraint("organization_id", "id", name="uq_evaluation_runs_org_id"),
         CheckConstraint(
             "status IN ('queued', 'running', 'completed', 'failed')", name="valid_status"
@@ -43,8 +38,13 @@ class EvaluationRun(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         ),
     )
 
-    organization_id: Mapped[uuid.UUID] = mapped_column(Uuid)
-    requested_by: Mapped[uuid.UUID] = mapped_column(Uuid)
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid,
+        ForeignKey("organizations.id", name="fk_evaluation_runs_organization", ondelete="CASCADE"),
+    )
+    requested_by: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("users.id", name="fk_evaluation_runs_user", ondelete="CASCADE")
+    )
     requester_session_id: Mapped[uuid.UUID] = mapped_column(Uuid)
     dataset_version: Mapped[str] = mapped_column(String(64))
     config_version: Mapped[str] = mapped_column(String(64))

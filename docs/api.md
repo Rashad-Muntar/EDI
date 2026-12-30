@@ -162,7 +162,7 @@ Run `uv run pytest tests/integration/test_conversation_history.py` with the Post
 
 ### Evaluation benchmarks
 
-An active Organization Admin can use these endpoints in their own organization. Employees and platform-only administrators cannot start or read runs. A run ID from another tenant returns `404`.
+Only active Platform Super Admins can view the dataset, start runs, or read results for an active organization. Organization Admin and Employee accounts receive `403`. Select the organization in the platform organization list before opening its dashboard. Run IDs remain scoped to the requested organization. A run ID from another organization returns `404`. The worker evaluates the synthetic corpus with an isolated, temporary organization membership.
 
 - `GET /organizations/{org_id}/evaluations/dataset` shows the version, fingerprint, synthetic documents, and labeled questions. It identifies a representative sample for the project owner to review. Human review is tracked as pending until performed outside the API.
 - `POST /organizations/{org_id}/evaluations/runs` accepts `{"cutoffs":[1,2,4]}` and returns a run `id` with `202`. Omit `cutoffs` to use the default. Cutoffs must be distinct and between 1 and 4. The existing Celery worker runs both chunking strategies one question at a time. A second active run in the same organization returns `409`.

@@ -26,9 +26,10 @@ from app.modules.evaluation.dataset import (
 )
 from app.modules.evaluation.metrics import score_case
 from app.modules.evaluation.models import EvaluationResult, EvaluationRun
-from app.modules.evaluation.service import admin_is_active, organization_runs
+from app.modules.evaluation.service import evaluation_admin_is_active, organization_runs
 from app.modules.knowledge.model import GenerationUsage, OllamaAnswerModel
 from app.modules.knowledge.service import EVIDENCE_LIMIT, answer_from_hits
+from app.modules.organizations.models import OrganizationMembership
 from app.modules.retrieval.schemas import SearchRequest
 from app.modules.retrieval.service import search_documents
 from app.modules.users.models import User
@@ -120,14 +121,9 @@ async def execute_comparison(
         ):
             await _finish(db, org_id, run_id, "EVALUATION_VERSION_CHANGED")
             return
-        if not await admin_is_active(db, run.requested_by, org_id):
-            raise ForbiddenError(code="ORG_ADMIN_REQUIRED")
-        user = await db.get(User, run.requested_by)
-        if user is None:
-            raise ForbiddenError(code="ORG_ADMIN_REQUIRED")
-        actor = await build_auth_context(
-            db, user=user, session_id=run.requester_session_id, active_org_id=org_id
-        )
+        requester, session_id = run.requested_by, run.requester_session_id
+        if not await evaluation_admin_is_active(db, requester, org_id):
+            raise ForbiddenError(code="SUPER_ADMIN_REQUIRED")
         configuration = dict(run.configuration)
         await db.rollback()
         model_details = await model.describe()
@@ -154,13 +150,28 @@ async def execute_comparison(
                         expire_on_commit=False,
                         join_transaction_mode="create_savepoint",
                     ) as corpus_db:
+                        reader = User(
+                            id=uuid.uuid4(),
+                            full_name="Synthetic benchmark reader",
+                            email=f"benchmark-reader-{uuid.uuid4().hex}@example.invalid",
+                            password_hash="unusable",
+                        )
+                        corpus_db.add(
+                            OrganizationMembership(
+                                organization_id=org_id, user=reader, role="employee"
+                            )
+                        )
+                        await corpus_db.flush()
                         labels, chunk_count = await index_corpus(
                             corpus_db,
                             org_id=org_id,
-                            user_id=actor.user_id,
+                            user_id=reader.id,
                             documents=DOCUMENTS,
                             size=size,
                             overlap=overlap,
+                        )
+                        actor = await build_auth_context(
+                            corpus_db, user=reader, session_id=session_id, active_org_id=org_id
                         )
                         configuration["strategies"][strategy]["indexed_chunks"] = chunk_count
                         await db.execute(
@@ -172,8 +183,8 @@ async def execute_comparison(
                         allowed = frozenset(labels)
                         restricted = {document.id for document in DOCUMENTS if document.restricted}
                         for question in QUESTIONS:
-                            if not await admin_is_active(db, actor.user_id, org_id):
-                                raise ForbiddenError(code="ORG_ADMIN_REQUIRED")
+                            if not await evaluation_admin_is_active(db, requester, org_id):
+                                raise ForbiddenError(code="SUPER_ADMIN_REQUIRED")
                             await db.rollback()
                             started, cpu_started = perf_counter(), process_time()
                             try:

@@ -10,7 +10,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from app.core.errors import DependencyUnavailableError
-from app.db.models import Base, Document
+from app.db.models import Base, Document, User
 from app.modules.evaluation import runner, service
 from app.modules.evaluation.dataset import DOCUMENTS, QUESTIONS, STRATEGIES
 from app.modules.evaluation.runner import BenchmarkModel, execute_comparison
@@ -106,26 +106,35 @@ async def test_repeatability_metrics_and_admin_boundary(
     monkeypatch.setattr(service, "publish_run", lambda org, run: dispatched.append((org, run)))
     assert (await client.get(f"{a}/dataset", headers=employee)).status_code == 403
     assert (await client.post(f"{a}/runs", headers=employee, json={})).status_code == 403
-    assert (await client.get(f"{a}/runs", headers=platform_admin)).status_code == 404
-    assert (await client.post(f"{a}/runs", headers=beacon, json={})).status_code == 404
-    assert len((await client.get(f"{a}/dataset", headers=admin)).json()["questions"]) == 100
+    assert (await client.get(f"{a}/dataset", headers=admin)).status_code == 403
+    assert (await client.get(f"{a}/runs", headers=admin)).status_code == 403
+    assert (await client.post(f"{a}/runs", headers=admin, json={})).status_code == 403
+    assert (await client.get(f"{a}/runs", headers=platform_admin)).status_code == 200
     assert (
-        await client.post(f"{a}/runs", headers=admin, json={"cutoffs": [0, 5]})
+        await client.get(f"/api/v1/organizations/{org_a}/documents", headers=platform_admin)
+    ).status_code == 404
+    assert (await client.post(f"{a}/runs", headers=beacon, json={})).status_code == 403
+    dataset = await client.get(f"{a}/dataset", headers=platform_admin)
+    assert len(dataset.json()["questions"]) == 100
+    assert (
+        await client.post(f"{a}/runs", headers=platform_admin, json={"cutoffs": [0, 5]})
     ).status_code == 422
 
     async def run(fail=False):
-        requested = await client.post(f"{a}/runs", headers=admin, json={"cutoffs": [4, 1]})
+        requested = await client.post(f"{a}/runs", headers=platform_admin, json={"cutoffs": [4, 1]})
         assert requested.status_code == 202, requested.text
         run_id = uuid.UUID(requested.json()["id"])
         assert dispatched[-1] == (org_a, run_id)
-        duplicate = await client.post(f"{a}/runs", headers=admin, json={})
+        duplicate = await client.post(f"{a}/runs", headers=platform_admin, json={})
         assert duplicate.status_code == 409
         url = f"{a}/runs/{run_id}"
         assert all(
             case["status"] == "pending"
-            for case in (await client.get(url, headers=admin)).json()["cases"]
+            for case in (await client.get(url, headers=platform_admin)).json()["cases"]
         )
-        assert (await client.get(f"{b}/runs/{run_id}", headers=beacon)).status_code == 404
+        assert (await client.get(f"{b}/runs/{run_id}", headers=platform_admin)).status_code == 404
+        assert (await client.get(url, headers=admin)).status_code == 403
+        assert (await client.get(url, headers=beacon)).status_code == 403
         assert (await client.get(url, headers=employee)).status_code == 403
         await db_session.rollback()
         await execute_comparison(
@@ -134,9 +143,12 @@ async def test_repeatability_metrics_and_admin_boundary(
         await execute_comparison(
             db_session, db_session.bind, org_id=org_a, run_id=run_id, model=FixtureModel(fail=fail)
         )
-        report = await client.get(url, headers=admin)
+        report = await client.get(url, headers=platform_admin)
         assert report.status_code == 200
         assert await db_session.scalar(select(func.count()).select_from(Document)) == 1
+        assert await db_session.scalar(
+            select(func.count()).select_from(User).where(User.email.like("benchmark-reader-%"))
+        ) == 0
         return report.json()
 
     first, second = await run(), await run()
@@ -167,7 +179,7 @@ async def test_repeatability_metrics_and_admin_boundary(
     assert {case["result"]["failure_code"] for case in failed["cases"]} == {
         "ANSWER_MODEL_UNAVAILABLE"
     }
-    assert (await client.get(f"{b}/runs", headers=beacon)).json() == []
+    assert (await client.get(f"{b}/runs", headers=platform_admin)).json() == []
 
 
 async def test_live_evaluation_comparison(client, db_session, seed_data, monkeypatch, request):
@@ -179,9 +191,11 @@ async def test_live_evaluation_comparison(client, db_session, seed_data, monkeyp
         request.getfixturevalue("mini_corpus")
     monkeypatch.setattr(service, "publish_run", lambda *_: None)
     org_id = seed_data["org_a"].id
-    admin = await login_headers(client, "admin@acme.example.com", seed_data["password"])
+    platform_admin = await login_headers(
+        client, "super@platform.example.com", seed_data["password"]
+    )
     path = f"/api/v1/organizations/{org_id}/evaluations/runs"
-    response = await client.post(path, headers=admin, json={})
+    response = await client.post(path, headers=platform_admin, json={})
     assert response.status_code == 202, response.text
     run_id = uuid.UUID(response.json()["id"])
     await db_session.rollback()
@@ -192,7 +206,7 @@ async def test_live_evaluation_comparison(client, db_session, seed_data, monkeyp
         run_id=run_id,
         model=BenchmarkModel(url, "llama3.2:3b"),
     )
-    report = (await client.get(f"{path}/{run_id}", headers=admin)).json()
+    report = (await client.get(f"{path}/{run_id}", headers=platform_admin)).json()
     assert report["status"] == "completed", report
     assert len(report["cases"]) == (200 if full else 6)
     assert all(
@@ -213,11 +227,13 @@ async def test_queue_failure_preserves_incomplete_cases(
 
     monkeypatch.setattr(service, "publish_run", unavailable)
     org_id = seed_data["org_a"].id
-    admin = await login_headers(client, "admin@acme.example.com", seed_data["password"])
+    platform_admin = await login_headers(
+        client, "super@platform.example.com", seed_data["password"]
+    )
     url = f"/api/v1/organizations/{org_id}/evaluations/runs"
-    response = await client.post(url, headers=admin, json={})
+    response = await client.post(url, headers=platform_admin, json={})
     assert response.status_code == 202
-    report = (await client.get(f"{url}/{response.json()['id']}", headers=admin)).json()
+    report = (await client.get(f"{url}/{response.json()['id']}", headers=platform_admin)).json()
     assert report["status"] == "failed" and report["failure_code"] == "QUEUE_UNAVAILABLE"
     assert len(report["cases"]) == 6
     assert all(case["status"] == "pending" for case in report["cases"])
@@ -227,15 +243,17 @@ async def test_queue_failure_preserves_incomplete_cases(
 async def test_full_corpus_retrieval_comparison(client, db_session, seed_data, monkeypatch):
     monkeypatch.setattr(service, "publish_run", lambda *_: None)
     org_id = seed_data["org_a"].id
-    admin = await login_headers(client, "admin@acme.example.com", seed_data["password"])
+    platform_admin = await login_headers(
+        client, "super@platform.example.com", seed_data["password"]
+    )
     url = f"/api/v1/organizations/{org_id}/evaluations/runs"
-    queued = await client.post(url, headers=admin, json={})
+    queued = await client.post(url, headers=platform_admin, json={})
     assert queued.status_code == 202
     run_id = uuid.UUID(queued.json()["id"])
     await db_session.rollback()
     await execute_comparison(db_session, db_session.bind, org_id=org_id, run_id=run_id,
                              model=FixtureModel())
-    report = (await client.get(f"{url}/{run_id}", headers=admin)).json()
+    report = (await client.get(f"{url}/{run_id}", headers=platform_admin)).json()
     assert report["status"] == "completed", report
     for strategy, summary in report["summaries"].items():
         cases = [case for case in report["cases"] if case["strategy"] == strategy]

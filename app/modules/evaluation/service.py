@@ -15,7 +15,7 @@ from app.core.config import EMBEDDING_DIMENSIONS, EMBEDDING_MODEL, EMBEDDING_REV
 from app.core.errors import ConflictError, DependencyUnavailableError, ForbiddenError, NotFoundError
 from app.core.logging import get_logger, job_log_headers
 from app.db.base import utcnow
-from app.modules.auth.service import AuthContext, active_membership, ensure_utc
+from app.modules.auth.service import AuthContext, ensure_utc
 from app.modules.evaluation.dataset import (
     CONFIG_VERSION,
     DATASET_DIGEST,
@@ -26,7 +26,8 @@ from app.modules.evaluation.dataset import (
 )
 from app.modules.evaluation.models import EvaluationResult, EvaluationRun
 from app.modules.knowledge.model import SYSTEM_PROMPT
-from app.modules.organizations.models import OrganizationMembership
+from app.modules.organizations.models import Organization
+from app.modules.users.models import User
 from app.worker.celery_app import EVALUATION_TASK, celery_app
 
 QUEUE_TIMEOUT = timedelta(hours=24)
@@ -35,22 +36,27 @@ COST_METHOD = "Local Ollama provider fee: USD 0. Hardware and electricity are ex
 logger = get_logger(__name__)
 
 
-async def admin_is_active(db: AsyncSession, user_id: uuid.UUID, org_id: uuid.UUID) -> bool:
-    role = await db.scalar(
-        select(OrganizationMembership.role).where(
-            OrganizationMembership.user_id == user_id,
-            OrganizationMembership.organization_id == org_id,
-            active_membership(user_id, org_id),
+async def evaluation_admin_is_active(
+    db: AsyncSession, user_id: uuid.UUID, org_id: uuid.UUID
+) -> bool:
+    return await db.scalar(
+        select(User.id).where(
+            User.id == user_id,
+            User.is_active.is_(True),
+            User.is_super_admin.is_(True),
+            select(Organization.id).where(
+                Organization.id == org_id, Organization.is_active.is_(True)
+            ).exists(),
         )
-    )
-    return role == "org_admin"
+    ) is not None
 
 
 async def require_evaluation_admin(db: AsyncSession, actor: AuthContext, org_id: uuid.UUID) -> None:
-    if actor.membership_for(org_id) is None:
-        raise NotFoundError("Organization not found.", code="ORG_NOT_FOUND")
-    if not await admin_is_active(db, actor.user_id, org_id):
-        raise ForbiddenError("Organization Admin access required.", code="ORG_ADMIN_REQUIRED")
+    if not actor.is_super_admin:
+        raise ForbiddenError("Platform Super Admin access required.", code="SUPER_ADMIN_REQUIRED")
+    organization = await db.get(Organization, org_id)
+    if organization is None or not organization.is_active:
+        raise NotFoundError("Active organization not found.", code="ORG_NOT_FOUND")
 
 
 def effective_state(run: EvaluationRun) -> tuple[str, str | None]:
