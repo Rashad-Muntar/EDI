@@ -178,6 +178,14 @@ Exact versions must be pinned in project configuration and documented.
                                                   administrative events.
   -----------------------------------------------------------------------
 
+FR-005 also requires email invitations with separate Accept and Reject links.
+Opening a link must leave the invitation pending. Acceptance requires explicit
+agreement to the organization access terms before password setup. A new user
+chooses a password, and an existing user verifies their current password.
+Confirmed rejection closes the invitation without creating an account or
+granting membership. Invitation tokens must be scoped to the organization,
+expire, and become unusable when the invitation closes.
+
 ### 3.2 Organization and document access management
 
   -----------------------------------------------------------------------
@@ -1264,6 +1272,11 @@ reviewed where human judgment is required.
                           subsequent retrieval    
                           and citation access.    
   -----------------------------------------------------------------------
+
+**AC-003a (FR-005):** In a local SMTP inbox, follow each invitation link
+through the frontend. A link visit alone must leave the invitation pending.
+Acceptance requires terms agreement and valid credentials. Confirmed rejection
+must grant no access. Closed tokens and cross-organization use must fail.
 
 ### 6.2 Upload and processing
 

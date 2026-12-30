@@ -41,7 +41,7 @@ class OrgUserListResponse(BaseModel):
     offset: int
 
 
-InvitationStatus = Literal["pending", "accepted", "revoked", "expired"]
+InvitationStatus = Literal["pending", "accepted", "rejected", "revoked", "expired"]
 
 
 class OrgInvitationCreateRequest(BaseModel):
@@ -49,12 +49,23 @@ class OrgInvitationCreateRequest(BaseModel):
     role: OrgRole = "employee"
 
 
-class OrgInvitationAcceptRequest(BaseModel):
+class OrgInvitationTokenRequest(BaseModel):
     token: SecretStr = Field(min_length=64, max_length=64)
+
+
+class OrgInvitationAcceptRequest(OrgInvitationTokenRequest):
     password: SecretStr = Field(min_length=1, max_length=256)
+    terms_accepted: Literal[True]
     full_name: Annotated[
         str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)
     ] | None = None
+
+
+class OrgInvitationPreviewResponse(BaseModel):
+    organization_name: str
+    role: OrgRole
+    existing_account: bool
+    terms: str
 
 
 class OrgInvitationResponse(BaseModel):

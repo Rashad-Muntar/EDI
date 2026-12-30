@@ -57,10 +57,14 @@ Log events omit raw URLs, paths supplied by clients, credentials, filenames, sou
 
 Invitation administration requires an Organization Admin for the target organization or a Platform Super Admin.
 
-- `POST /organizations/{org_id}/users/invitations` — Invite an email address with role `employee` (default) or `org_admin`. Returns `201` with the invitation ID, expiration and one-time token. Share the organization ID and token privately with the invitee. The invitation expires after seven days. An email with an existing membership or a pending invitation in this organization returns `409`.
-- `GET /organizations/{org_id}/users/invitations` — List invitations with `limit` and `offset`, including pending, accepted, revoked and expired status. The creation response is the only response containing a token.
+- `POST /organizations/{org_id}/users/invitations` — Invite an email address with role `employee` (default) or `org_admin`. Sends an email with separate Accept and Reject links and returns `201` with the invitation ID, expiration and one-time token. The invitation expires after seven days. An email with an existing membership or a pending invitation in this organization returns `409`. If SMTP is unavailable, creation rolls back and returns `503` with `INVITATION_EMAIL_UNAVAILABLE`.
+- `GET /organizations/{org_id}/users/invitations` — List invitations with `limit` and `offset`, including pending, accepted, rejected, revoked and expired status. The creation response is the only response containing a token.
 - `DELETE /organizations/{org_id}/users/invitations/{invitation_id}` — Revoke a pending invitation. Returns `204` for successful or repeated revocation.
-- `POST /organizations/{org_id}/users/invitations/accept` — Submit the token and password in the JSON request body. A new user supplies `full_name` and chooses a password of at least 10 characters. An existing user supplies their current password. Successful acceptance adds the assigned membership, consumes the token and returns `200`. Users can then sign in through the regular login endpoint. Invalid, expired, revoked, used or wrong-organization tokens return `404`.
+- `POST /organizations/{org_id}/users/invitations/preview` — Submit the token in the body to read the organization name, invited role, access terms, and whether the recipient already has an account. Preview has no effect on invitation status.
+- `POST /organizations/{org_id}/users/invitations/accept` — Submit the token, password, and `terms_accepted: true` in the JSON request body. A new user supplies `full_name` and chooses a password of at least 10 characters. An existing user supplies their current password. Successful acceptance adds the assigned membership, consumes the token and returns `200`.
+- `POST /organizations/{org_id}/users/invitations/reject` — Submit the token in the body to reject the invitation. Returns `204` and closes the invitation without creating an account or granting access.
+
+Preview, acceptance and rejection return `404` for invalid, expired, closed or wrong-organization tokens. The email links open confirmation pages. Only explicit confirmation and valid input change invitation status.
 
 ### Document uploads
 

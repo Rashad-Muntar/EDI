@@ -11,8 +11,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from starlette.concurrency import run_in_threadpool
 
+from app.core.config import Settings
 from app.core.errors import (
     ConflictError,
+    DependencyUnavailableError,
     ForbiddenError,
     NotFoundError,
     UnauthorizedError,
@@ -24,6 +26,7 @@ from app.modules.audit.service import record_audit_event
 from app.modules.auth.models import AuthSession
 from app.modules.auth.service import AuthContext, ensure_utc, normalize_email
 from app.modules.organizations.models import Organization, OrganizationMembership
+from app.modules.users.invitation_email import send_invitation_email
 from app.modules.users.models import OrganizationInvitation, User
 from app.modules.users.schemas import (
     InvitationStatus,
@@ -31,11 +34,18 @@ from app.modules.users.schemas import (
     OrgInvitationCreatedResponse,
     OrgInvitationCreateRequest,
     OrgInvitationListResponse,
+    OrgInvitationPreviewResponse,
     OrgInvitationResponse,
+    OrgInvitationTokenRequest,
     OrgRole,
     OrgUserCreateRequest,
     OrgUserResponse,
     OrgUserUpdateRequest,
+)
+
+INVITATION_TERMS = (
+    "Use EDI only to access organization resources you are authorized to use. "
+    "Do not share your account or organization information with unauthorized people."
 )
 
 
@@ -298,6 +308,8 @@ def _invitation_response(
     state: InvitationStatus = "pending"
     if invitation.accepted_at is not None:
         state = "accepted"
+    elif invitation.rejected_at is not None:
+        state = "rejected"
     elif invitation.revoked_at is not None:
         state = "revoked"
     elif ensure_utc(invitation.expires_at) <= now:
@@ -334,7 +346,12 @@ async def _org_membership_exists(
 
 
 async def create_org_invitation(
-    db: AsyncSession, *, org_id: uuid.UUID, payload: OrgInvitationCreateRequest, actor: AuthContext
+    db: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    payload: OrgInvitationCreateRequest,
+    actor: AuthContext,
+    settings: Settings,
 ) -> OrgInvitationCreatedResponse:
     if not await _lock_invitation_organization(db, org_id):
         raise NotFoundError("Active organization not found.", code="ORG_NOT_FOUND")
@@ -357,6 +374,7 @@ async def create_org_invitation(
             OrganizationInvitation.expires_at > now,
             OrganizationInvitation.accepted_at.is_(None),
             OrganizationInvitation.revoked_at.is_(None),
+            OrganizationInvitation.rejected_at.is_(None),
         )
         .limit(1)
     )
@@ -382,6 +400,23 @@ async def create_org_invitation(
         target_id=str(invitation.id),
         metadata={"role": invitation.role},
     )
+    organization = await _ensure_org_exists(db, org_id)
+    try:
+        await run_in_threadpool(
+            send_invitation_email,
+            settings,
+            email=email,
+            organization=organization.name,
+            org_id=str(org_id),
+            role=invitation.role,
+            token=token,
+        )
+    except OSError as exc:
+        await db.rollback()
+        raise DependencyUnavailableError(
+            "The invitation email could not be sent. Try again later.",
+            code="INVITATION_EMAIL_UNAVAILABLE",
+        ) from exc
     await db.commit()
     return OrgInvitationCreatedResponse(
         **_invitation_response(invitation, now).model_dump(), token=token
@@ -440,9 +475,9 @@ async def revoke_org_invitation(
     await db.commit()
 
 
-async def accept_org_invitation(
-    db: AsyncSession, *, org_id: uuid.UUID, payload: OrgInvitationAcceptRequest
-) -> OrgUserResponse:
+async def _pending_invitation(
+    db: AsyncSession, org_id: uuid.UUID, payload: OrgInvitationTokenRequest, *, lock: bool
+) -> OrganizationInvitation:
     unavailable = NotFoundError(
         "Invitation is invalid or no longer available.", code="INVITATION_NOT_FOUND"
     )
@@ -452,15 +487,59 @@ async def accept_org_invitation(
         OrganizationInvitation.token_hash == token_hash,
         OrganizationInvitation.accepted_at.is_(None),
         OrganizationInvitation.revoked_at.is_(None),
+        OrganizationInvitation.rejected_at.is_(None),
     )
-    # Check the token before taking the tenant lock, so invalid requests cannot lock the tenant.
-    invitation_id = await db.scalar(invitation_query.with_only_columns(OrganizationInvitation.id))
-    if invitation_id is None or not await _lock_invitation_organization(db, org_id):
-        raise unavailable
-    invitation = await db.scalar(invitation_query.with_for_update())
+    if lock:
+        # Invalid tokens must not take the tenant lock.
+        invitation_id = await db.scalar(
+            invitation_query.with_only_columns(OrganizationInvitation.id)
+        )
+        if invitation_id is None or not await _lock_invitation_organization(db, org_id):
+            raise unavailable
+        invitation_query = invitation_query.with_for_update()
+    else:
+        invitation_query = invitation_query.join(Organization).where(
+            Organization.is_active.is_(True)
+        )
+    invitation = await db.scalar(invitation_query)
     if invitation is None or ensure_utc(invitation.expires_at) <= utcnow():
         raise unavailable
+    return invitation
 
+
+async def preview_org_invitation(
+    db: AsyncSession, *, org_id: uuid.UUID, payload: OrgInvitationTokenRequest
+) -> OrgInvitationPreviewResponse:
+    invitation = await _pending_invitation(db, org_id, payload, lock=False)
+    organization = await _ensure_org_exists(db, org_id)
+    user_id = await db.scalar(select(User.id).where(User.email == invitation.email))
+    return OrgInvitationPreviewResponse(
+        organization_name=organization.name,
+        role="org_admin" if invitation.role == "org_admin" else "employee",
+        existing_account=user_id is not None,
+        terms=INVITATION_TERMS,
+    )
+
+
+async def reject_org_invitation(
+    db: AsyncSession, *, org_id: uuid.UUID, payload: OrgInvitationTokenRequest
+) -> None:
+    invitation = await _pending_invitation(db, org_id, payload, lock=True)
+    invitation.rejected_at = utcnow()
+    await record_audit_event(
+        db,
+        event_type="user.invitation_rejected",
+        organization_id=org_id,
+        target_type="organization_invitation",
+        target_id=str(invitation.id),
+    )
+    await db.commit()
+
+
+async def accept_org_invitation(
+    db: AsyncSession, *, org_id: uuid.UUID, payload: OrgInvitationAcceptRequest
+) -> OrgUserResponse:
+    invitation = await _pending_invitation(db, org_id, payload, lock=True)
     user = await db.scalar(select(User).where(User.email == invitation.email).with_for_update())
     password = payload.password.get_secret_value()
     if user is None:
@@ -486,7 +565,9 @@ async def accept_org_invitation(
 
     now = utcnow()
     if ensure_utc(invitation.expires_at) <= now:
-        raise unavailable
+        raise NotFoundError(
+            "Invitation is invalid or no longer available.", code="INVITATION_NOT_FOUND"
+        )
     membership = OrganizationMembership(
         organization_id=org_id, user=user, role=invitation.role
     )

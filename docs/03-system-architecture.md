@@ -85,6 +85,9 @@ Do not invent model identifiers, vector dimensions, package versions, infrastruc
 The expected backend modules and their ownership are defined in [04-project-structure.md](04-project-structure.md). Business workflows are coordinated through existing application-level entry points. The API layer validates and delegates; application/domain code performs use cases and business rules; infrastructure handles persistence and external providers.
 
 - Identity and organizations establish the authenticated user, role and organization context.
+  The existing user administration module sends FR-005 invitation emails through a configured SMTP relay.
+  In development, use a local SMTP inbox. Links carry the scoped token in the frontend URL fragment.
+  The API validates the token for preview and makes the final acceptance or rejection atomic with its database changes.
 - Documents owns document lifecycle, metadata, original storage and document access rules.
 - Ingestion owns document-processing jobs, extraction, OCR, chunk creation and embedding generation.
 - Retrieval owns permission-filtered search, hybrid ranking and the selected reranking behavior.

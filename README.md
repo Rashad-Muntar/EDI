@@ -39,6 +39,20 @@ A local-first, multi-tenant Enterprise Document Intelligence Platform built agai
 
 ## Local Development & Tests
 
+### Invitation email
+
+Start a local inbox and open [Mailpit](http://localhost:8025) to access the
+Accept and Reject links from test invitations.
+
+```powershell
+docker run --rm --name edi-mailpit -p 127.0.0.1:1025:1025 -p 127.0.0.1:8025:8025 axllent/mailpit:v1.27.8
+```
+
+The host-run API defaults to SMTP on `127.0.0.1:1025`. For the Docker API,
+use `INVITATION_SMTP_HOST=host.docker.internal` as in `.env.example`.
+Set `INVITATION_FRONTEND_URL` to the browser address of the frontend.
+Apply the database migrations before testing invitation delivery.
+
 ### Backend (`uv`)
 ```powershell
 uv sync --extra dev

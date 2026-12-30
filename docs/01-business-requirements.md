@@ -214,6 +214,8 @@ action in the user interface is not an access-control mechanism.
 -   Source citations with document and page references where extraction
     permits.
 -   User authentication and role-based access.
+-   Email invitations with explicit acceptance of organization access terms
+    or confirmed rejection.
 -   Organization isolation and document-level permissions.
 -   Conversation history.
 -   Background processing and retry handling.

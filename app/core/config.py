@@ -3,7 +3,7 @@ from __future__ import annotations
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, HttpUrl, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
@@ -49,6 +49,11 @@ class Settings(BaseSettings):
     cookie_secure: bool = False
     cookie_samesite: Literal["lax", "strict", "none"] = "lax"
     refresh_cookie_name: str = "edi_refresh_token"
+
+    invitation_frontend_url: HttpUrl = HttpUrl("http://localhost:5173")
+    invitation_smtp_host: str = "127.0.0.1"
+    invitation_smtp_port: int = Field(default=1025, ge=1, le=65535)
+    invitation_email_from: str = "invitations@edi.local"
 
     storage_backend: Literal["local", "s3"] = "local"
     local_storage_path: str = "/data/storage"
