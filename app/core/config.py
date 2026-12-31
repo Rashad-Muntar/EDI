@@ -3,7 +3,7 @@ from __future__ import annotations
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field, HttpUrl, field_validator, model_validator
+from pydantic import Field, HttpUrl, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
@@ -66,6 +66,7 @@ class Settings(BaseSettings):
     chunk_overlap_tokens: int = Field(default=32, ge=0)
     ollama_base_url: str = "http://localhost:11434"
     ollama_model: Literal["llama3.2:3b"] = "llama3.2:3b"
+    gemini_api_key: SecretStr | None = None
 
     health_check_timeout_seconds: float = Field(default=2.0, gt=0.1, le=10.0)
 

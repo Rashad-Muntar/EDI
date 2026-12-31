@@ -73,6 +73,7 @@ Use currently approved dependencies and pinned versions in project configuration
 | PDF, DOCX and OCR | Approved extractors and local OCR | SRS recommends PyMuPDF, python-docx and Tesseract; confirm installed tool choices and licenses |
 | Embeddings | Sentence Transformers, locally runnable model | Established project direction; preserve compatible existing vector configuration |
 | LLM | Ollama with local model | Existing project direction; no required hosted or paid API |
+| Playground generation | Google Gemini API, `gemini-3.5-flash-lite` | Owner-approved FR-091 integration limited to the optional synthetic playground |
 | Reranking | Local cross-encoder when selected | SRS recommended option; model and implementation not implicitly approved |
 | Evaluation and logs | Existing lightweight evaluation mechanism, structured application logs, PostgreSQL where persistence is needed | Prefer simple implementation; Langfuse is an SRS alternative, not a requirement |
 | Tests | Existing Pytest/HTTPX setup; frontend test tools where already approved | Use current project conventions |
@@ -141,6 +142,8 @@ Use versioned safe test data with expected answers and relevant passages. Run th
 The authorized evaluation dashboard is listed in the BRD and SRS Section 9.1; FR-087 is SHOULD. Treat the dashboard as a planned capability, and obtain explicit selection of that requirement for a task. Do not add unrelated analytics, telemetry services or a separate evaluation platform.
 
 The RAG playground (FR-091) executes one question through the existing hybrid retrieval and grounded answer services. Prepare the versioned synthetic chunk index offline using the approved embedding model. Load it in a rollback-only transaction for each request, scoped to an isolated synthetic reader and synthetic document IDs. Reuse the normal evidence limit and show every ranked hit from that bounded result. The playground does not create conversation or benchmark records.
+
+The playground sends the submitted question and authorized synthetic excerpts to Google Gemini over HTTPS and validates the model's selected evidence through the existing citation pipeline. Read `GEMINI_API_KEY` only in backend configuration. Route organization questions, conversation turns, and benchmark comparisons through the existing Ollama configuration.
 
 ## 6. Data and security boundaries
 
