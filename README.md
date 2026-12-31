@@ -37,7 +37,14 @@ A local-first, multi-tenant Enterprise Document Intelligence Platform built agai
    - FastAPI OpenAPI docs: `http://localhost:8000/docs`
    - Health probes: `http://localhost:8000/api/v1/health/live` and `/api/v1/health/ready`
 
-## Vercel frontend and Supabase PostgreSQL
+## Oracle Cloud backend
+
+The Oracle deployment runs the existing Docker Compose stack on one ARM VM,
+including its own PostgreSQL, Valkey, document storage, and Ollama. See the
+[Oracle Cloud deployment guide](docs/deploy-oci.md) for the gateway and launch
+commands.
+
+## Vercel frontend with optional Supabase PostgreSQL
 
 Use the Vercel **Vite** preset for the `edi-frontend` repository. The build
 command is `npm run build` and its output is `dist`. For a frontend and API
