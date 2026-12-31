@@ -220,6 +220,7 @@ action in the user interface is not an access-control mechanism.
 -   Conversation history.
 -   Background processing and retry handling.
 -   Evaluation dataset, benchmark runner, and evaluation dashboard.
+-   Platform Super Admin playground for testing RAG against the synthetic evaluation corpus.
 -   Automated tests, logging, deployment documentation, and a recorded
     demonstration.
 

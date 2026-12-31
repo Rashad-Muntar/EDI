@@ -140,6 +140,8 @@ Use versioned safe test data with expected answers and relevant passages. Run th
 
 The authorized evaluation dashboard is listed in the BRD and SRS Section 9.1; FR-087 is SHOULD. Treat the dashboard as a planned capability, and obtain explicit selection of that requirement for a task. Do not add unrelated analytics, telemetry services or a separate evaluation platform.
 
+The RAG playground (FR-091) executes one question through the existing hybrid retrieval and grounded answer services. Prepare the versioned synthetic chunk index offline using the approved embedding model. Load it in a rollback-only transaction for each request, scoped to an isolated synthetic reader and synthetic document IDs. Reuse the normal evidence limit and show every ranked hit from that bounded result. The playground does not create conversation or benchmark records.
+
 ## 6. Data and security boundaries
 
 The SRS Section 8 conceptual entities describe required concepts, not a mandate for one new table or class per noun. Reuse the existing relational model wherever it meets the requirements. Use Alembic for necessary schema migrations. Do not create alternative models or extra tables without a concrete requirement.

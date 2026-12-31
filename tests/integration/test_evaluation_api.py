@@ -14,7 +14,7 @@ from app.db.models import Base, Document, User
 from app.modules.evaluation import runner, service
 from app.modules.evaluation.dataset import DOCUMENTS, QUESTIONS, STRATEGIES
 from app.modules.evaluation.runner import BenchmarkModel, execute_comparison
-from app.modules.knowledge.model import GenerationUsage
+from app.modules.knowledge.model import GenerationUsage, OllamaAnswerModel
 from tests.integration.search_fixtures import add_indexed_document, login_headers
 
 
@@ -180,6 +180,56 @@ async def test_repeatability_metrics_and_admin_boundary(
         "ANSWER_MODEL_UNAVAILABLE"
     }
     assert (await client.get(f"{b}/runs", headers=platform_admin)).json() == []
+
+
+async def test_playground_returns_ranked_synthetic_evidence(
+    client, db_session, seed_data, monkeypatch
+):
+    org = seed_data["org_a"].id
+    password = seed_data["password"]
+    await add_indexed_document(
+        db_session, org_id=org, uploader_id=seed_data["acme_admin"].id,
+        name="unrelated.pdf", passage="Alder storm protection EXTERNAL_CORPUS_MARKER.",
+    )
+    url = f"/api/v1/organizations/{org}/evaluations/playground"
+    model = FixtureModel()
+
+    async def select_evidence(_self, input_json):
+        return await model.select_evidence(input_json)
+
+    monkeypatch.setattr(OllamaAnswerModel, "select_evidence", select_evidence)
+    platform = await login_headers(client, "super@platform.example.com", password)
+    examples = await client.get(url, headers=platform)
+    prompts = examples.json()
+    assert examples.status_code == 200 and len(set(prompts)) == 10
+    question = {"question": prompts[0]}
+    for email in ("admin@acme.example.com", "emp@acme.example.com"):
+        headers = await login_headers(client, email, password)
+        assert (await client.get(url, headers=headers)).status_code == 403
+        assert (await client.post(url, json=question, headers=headers)).status_code == 403
+    assert (await client.post(url, json=question)).status_code == 401
+    assert (await client.post(url, json={"question": " "}, headers=platform)).status_code == 422
+
+    answered = await client.post(url, json=question, headers=platform)
+    assert answered.status_code == 200, answered.text
+    result = answered.json()
+    assert [chunk["rank"] for chunk in result["chunks"]] == [1, 2, 3, 4]
+    assert all(chunk["chunk_position"] > 0 and chunk["passage"] for chunk in result["chunks"])
+    assert any(chunk["filename"] == "alder.txt" for chunk in result["chunks"])
+    assert result["response"]["status"] == "answered"
+    assert result["response"]["citations"][0]["filename"] == "alder.txt"
+
+    restricted = await client.post(url, json={"question": prompts[-1]}, headers=platform)
+    assert restricted.status_code == 200, restricted.text
+    assert restricted.json()["response"]["status"] == "insufficient_evidence"
+    assert all(
+        chunk["filename"] not in {"unrelated.pdf", "yew.txt", "zelkova.txt"}
+        for chunk in [*result["chunks"], *restricted.json()["chunks"]]
+    )
+    assert await db_session.scalar(select(func.count()).select_from(Document)) == 1
+    assert await db_session.scalar(
+        select(func.count()).select_from(User).where(User.email.like("playground-reader-%"))
+    ) == 0
 
 
 async def test_live_evaluation_comparison(client, db_session, seed_data, monkeypatch, request):

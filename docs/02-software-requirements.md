@@ -708,6 +708,8 @@ expire, and become unusable when the invitation closes.
                                                   model resource metrics.
   -----------------------------------------------------------------------
 
+**FR-091 (MUST):** The evaluation dashboard shall offer a Platform Super Admin-only RAG playground with a question field and ten copyable prompts from the synthetic evaluation dataset. Each request shall return every authorized chunk in the bounded retrieval result, in rank order, with its rank, source position and text. The playground shall show the grounded model-backed answer and citations, or the insufficient-evidence response. It shall use the synthetic corpus exclusively and enforce restricted-source permissions.
+
 ## 4. Non-Functional Requirements
 
 ### 4.1 Security and privacy
@@ -1475,6 +1477,8 @@ must grant no access. Closed tokens and cross-organization use must fail.
                           visible in the report.  
   -----------------------------------------------------------------------
 
+**AC-049 (FR-091):** In the actual frontend, a Platform Super Admin can copy one of ten prompts, submit a question, inspect all returned chunks in retriever order, and see the grounded answer or abstention. Backend tests verify role enforcement, exclusion of restricted synthetic and ordinary tenant documents, and cleanup of temporary records.
+
 ### 6.7 Operational and documentation readiness
 
   -----------------------------------------------------------------------
@@ -1681,6 +1685,7 @@ The vanilla TypeScript application built with Vite shall provide the following:
 -   Question-and-answer interface with citations.
 -   Conversation history.
 -   Evaluation dashboard for authorized users.
+-   Synthetic RAG playground for Platform Super Admins.
 
 ### 9.2 API interface
 
@@ -1852,6 +1857,8 @@ evidence.
   Conversation continuity FR-073 to FR-078        AC-029 to AC-031
 
   Measurable AI quality   FR-079 to FR-090        AC-034 to AC-041
+
+  Interactive RAG testing FR-091                 AC-049
 
   Maintainable deployment NFR-MNT and NFR-PORT    AC-042 to AC-048
   -----------------------------------------------------------------------

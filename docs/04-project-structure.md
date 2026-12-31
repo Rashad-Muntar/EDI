@@ -64,7 +64,7 @@ Do not build empty layers just for symmetry. Do not require a separate class, fi
 | `ingestion` | Queued processing, jobs/retries, extraction, OCR, chunking, embeddings and indexing | FR-028–051 |
 | `retrieval` | Authorized keyword, semantic and hybrid retrieval; ranking and owner-selected reranking | FR-052–061 |
 | `knowledge` | Evidence context, answer generation, citations and conversations/history | FR-062–078 |
-| `evaluation` | Evaluation dataset, benchmark runs, metrics, model/chunking comparison and retained results | FR-079–088 |
+| `evaluation` | Evaluation dataset, benchmark runs, metrics, model/chunking comparison, retained results, and the synthetic RAG playground | FR-079–088, FR-091 |
 | `admin` | Authorized platform/organization operational views, monitoring and permitted administration; delegates to responsible modules | FR-005, FR-042, FR-087–090; related access and reporting rules |
 
 These ownership boundaries guide placement and prevent duplicate logic. They do not change any SRS priority or authorize an implementation task. Some requirements span multiple modules. Preserve existing working ownership and use explicit coordination instead of automatically moving models or services to a new location. In particular, do not create a new `generation`, `rag`, `chat` or `conversations` business module when the existing `knowledge` module can own the required behavior.

@@ -36,9 +36,12 @@ async def index_corpus(
     documents: tuple[EvaluationDocument, ...],
     size: int,
     overlap: int,
+    indexed: list[list[IndexedChunk]] | None = None,
+    namespace: uuid.UUID | None = None,
 ) -> tuple[dict[uuid.UUID, str], int]:
-    """Populate a savepoint in the worker's rollback-only outer transaction."""
-    indexed = await run_in_threadpool(_index_documents, documents, size, overlap)
+    """Populate a savepoint in a rollback-only outer transaction."""
+    if indexed is None:
+        indexed = await run_in_threadpool(_index_documents, documents, size, overlap)
     hidden_owner = uuid.uuid4()
     db.add(
         User(
@@ -50,7 +53,10 @@ async def index_corpus(
         )
     )
     await db.flush()
-    doc_ids = [uuid.uuid5(org_id, f"{DATASET_VERSION}:{document.id}") for document in documents]
+    doc_ids = [
+        uuid.uuid5(namespace or org_id, f"{DATASET_VERSION}:{document.id}")
+        for document in documents
+    ]
     db.add_all(
         Document(
             id=doc_id,

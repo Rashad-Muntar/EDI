@@ -17,12 +17,16 @@ from app.modules.auth.service import AuthContext
 from app.modules.evaluation.dataset import DATASET_DIGEST, DATASET_VERSION, DOCUMENTS, QUESTIONS
 from app.modules.evaluation.metrics import summarize
 from app.modules.evaluation.models import EvaluationResult, EvaluationRun
+from app.modules.evaluation.playground import PlaygroundResult, ask_playground, example_prompts
 from app.modules.evaluation.service import (
     effective_state,
     organization_runs,
     queue_comparison,
     require_evaluation_admin,
 )
+from app.modules.knowledge.model import AnswerModel
+from app.modules.knowledge.router import get_answer_model
+from app.modules.knowledge.schemas import QuestionRequest
 from app.modules.knowledge.service import EVIDENCE_LIMIT
 
 router = APIRouter(prefix="/organizations/{org_id}/evaluations", tags=["evaluations"])
@@ -80,6 +84,29 @@ class EvaluationDetail(EvaluationRunResponse):
 
 class QueuedEvaluation(BaseModel):
     id: uuid.UUID
+
+
+@router.get("/playground")
+async def playground_prompts(
+    org_id: uuid.UUID,
+    actor: AuthContext = Depends(get_current_auth_context),
+    db: AsyncSession = Depends(get_db),
+) -> list[str]:
+    await require_evaluation_admin(db, actor, org_id)
+    return example_prompts()
+
+
+@router.post("/playground")
+async def playground_question(
+    org_id: uuid.UUID,
+    request: QuestionRequest,
+    actor: AuthContext = Depends(get_current_auth_context),
+    db: AsyncSession = Depends(get_db),
+    model: AnswerModel = Depends(get_answer_model),
+) -> PlaygroundResult:
+    return await ask_playground(
+        db, actor=actor, org_id=org_id, question=request.question, model=model
+    )
 
 
 @router.get("/dataset")
