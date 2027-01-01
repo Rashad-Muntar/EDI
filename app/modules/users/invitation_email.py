@@ -1,6 +1,7 @@
 from email.message import EmailMessage
 from html import escape
-from smtplib import SMTP
+from smtplib import SMTP, SMTP_SSL
+from ssl import create_default_context
 from urllib.parse import urlencode
 
 from app.core.config import Settings
@@ -9,6 +10,15 @@ from app.core.config import Settings
 def send_invitation_email(
     settings: Settings, *, email: str, organization: str, org_id: str, role: str, token: str
 ) -> None:
+    username = settings.invitation_smtp_username
+    password = settings.invitation_smtp_password
+    implicit_tls = settings.invitation_smtp_port == 465
+    starttls = settings.invitation_smtp_starttls
+    if implicit_tls and starttls:
+        raise OSError("Invitation SMTP cannot use STARTTLS on the implicit TLS port.")
+    if (username or password) and not (username and password and (implicit_tls or starttls)):
+        raise OSError("Authenticated invitation SMTP requires credentials and TLS.")
+
     base = str(settings.invitation_frontend_url).rstrip("/")
     params = urlencode({"org": org_id, "token": token})
     accept = f"{base}/#invitation/accept?{params}"
@@ -30,5 +40,14 @@ def send_invitation_email(
         f'</p><p>{expiry}</p>',
         subtype="html",
     )
-    with SMTP(settings.invitation_smtp_host, settings.invitation_smtp_port, timeout=5) as smtp:
+    server = (settings.invitation_smtp_host, settings.invitation_smtp_port)
+    if implicit_tls:
+        connection = SMTP_SSL(*server, timeout=5, context=create_default_context())
+    else:
+        connection = SMTP(*server, timeout=5)
+    with connection as smtp:
+        if starttls:
+            smtp.starttls(context=create_default_context())
+        if username and password:
+            smtp.login(username, password.get_secret_value())
         smtp.send_message(message)

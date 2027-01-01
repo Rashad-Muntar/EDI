@@ -37,6 +37,52 @@ A local-first, multi-tenant Enterprise Document Intelligence Platform built agai
    - FastAPI OpenAPI docs: `http://localhost:8000/docs`
    - Health probes: `http://localhost:8000/api/v1/health/live` and `/api/v1/health/ready`
 
+## Northflank Sandbox portfolio demo
+
+See the [Northflank deployment guide](docs/deploy-northflank.md) for the API and
+Celery worker with Supabase, Aiven Valkey, and Gemini.
+
+## Oracle Cloud backend
+
+The Oracle deployment runs the existing Docker Compose stack on one ARM VM,
+including its own PostgreSQL, Valkey, document storage, and Ollama. See the
+[Oracle Cloud deployment guide](docs/deploy-oci.md) for the gateway and launch
+commands.
+
+## Vercel frontend with optional Supabase PostgreSQL
+
+Use the Vercel **Vite** preset for the `edi-frontend` repository. The build
+command is `npm run build` and its output is `dist`. For a frontend and API
+on HTTPS subdomains of the same site, set `VITE_API_BASE_URL` on the Vercel
+project to the public API URL including `/api/v1`. Set the backend's
+`CORS_ORIGINS` and `INVITATION_FRONTEND_URL` to the deployed frontend origin.
+Use `COOKIE_SECURE=true` in the deployed backend. For separate sites, rewrite
+`/api/v1/:path*` to the backend's `/api/v1/:path*` so the browser can use the
+existing same-origin refresh cookie. Leave `VITE_API_BASE_URL` unset with that
+rewrite. [Vercel external rewrites](https://vercel.com/docs/routing/rewrites)
+
+The API, Celery worker, Valkey, local Ollama, and the API/worker's shared
+durable document storage need a backend environment. The Vite deployment
+serves the frontend. Keep the database password and model API keys in the
+backend environment.
+
+In the Supabase **Connect** dialog, copy the PostgreSQL connection string
+into `DATABASE_URL` for the API, worker, and migration process. Use the
+direct connection if the host has IPv6, or copy **Session pooler** (port
+5432) for an IPv4-only backend. Replace the password placeholder privately
+and percent-encode reserved characters in the password. For Supabase URLs,
+the backend enables TLS by default. To verify the server identity, use
+`sslmode=verify-full` with `sslrootcert` pointing to the downloaded Supabase
+certificate on the backend host. EDI uses PostgreSQL directly. Disable the
+Supabase Data API for this dedicated database project to keep application
+tables behind FastAPI's authorization.
+
+Run `uv run alembic upgrade head` once with `DATABASE_URL` pointing to the
+Supabase database. For a new EDI database, provision the Platform Super
+Admin with `python -m app.cli seed-super-admin` using production credentials.
+Check `/api/v1/health/ready` on the deployed API before pointing the frontend
+at it.
+
 ## Local Development & Tests
 
 ### Invitation email

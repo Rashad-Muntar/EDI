@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import Settings, get_settings
 from app.core.errors import NotFoundError
 from app.db.session import get_db
 from app.modules.auth.deps import get_current_auth_context
@@ -24,8 +25,6 @@ from app.modules.evaluation.service import (
     queue_comparison,
     require_evaluation_admin,
 )
-from app.modules.knowledge.model import AnswerModel
-from app.modules.knowledge.router import get_answer_model
 from app.modules.knowledge.schemas import QuestionRequest
 from app.modules.knowledge.service import EVIDENCE_LIMIT
 
@@ -102,10 +101,10 @@ async def playground_question(
     request: QuestionRequest,
     actor: AuthContext = Depends(get_current_auth_context),
     db: AsyncSession = Depends(get_db),
-    model: AnswerModel = Depends(get_answer_model),
+    settings: Settings = Depends(get_settings),
 ) -> PlaygroundResult:
     return await ask_playground(
-        db, actor=actor, org_id=org_id, question=request.question, model=model
+        db, actor=actor, org_id=org_id, question=request.question, api_key=settings.gemini_api_key
     )
 
 

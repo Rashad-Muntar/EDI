@@ -6,9 +6,11 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings, get_settings
+from app.core.errors import DependencyUnavailableError
 from app.db.session import get_db
 from app.modules.auth.deps import get_current_auth_context
 from app.modules.auth.service import AuthContext
+from app.modules.knowledge.gemini import GeminiAnswerModel
 from app.modules.knowledge.history import (
     conversation_history,
     create_conversation,
@@ -30,6 +32,12 @@ router = APIRouter(prefix="/organizations/{org_id}", tags=["questions"])
 
 
 def get_answer_model(settings: Settings = Depends(get_settings)) -> AnswerModel:
+    if settings.generation_provider == "gemini":
+        if not settings.gemini_api_key or not settings.gemini_api_key.get_secret_value().strip():
+            raise DependencyUnavailableError(
+                "Gemini generation is not configured.", code="ANSWER_MODEL_UNAVAILABLE"
+            )
+        return GeminiAnswerModel(settings.gemini_api_key)
     return OllamaAnswerModel(settings.ollama_base_url, settings.ollama_model)
 
 

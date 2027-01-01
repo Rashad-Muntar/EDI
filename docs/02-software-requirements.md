@@ -710,6 +710,8 @@ expire, and become unusable when the invitation closes.
 
 **FR-091 (MUST):** The evaluation dashboard shall offer a Platform Super Admin-only RAG playground with a question field and ten copyable prompts from the synthetic evaluation dataset. Each request shall return every authorized chunk in the bounded retrieval result, in rank order, with its rank, source position and text. The playground shall show the grounded model-backed answer and citations, or the insufficient-evidence response. It shall use the synthetic corpus exclusively and enforce restricted-source permissions.
 
+The playground shall use `gemini-3.5-flash-lite` for generation with `GEMINI_API_KEY` configured only on the backend. The UI shall identify the provider and explain that the submitted question and authorized synthetic excerpts are sent to Google. If the key is missing or Gemini is unavailable, the playground shall return a clear error. Organization question answering, conversations, and benchmark comparisons shall continue to use local Ollama.
+
 ## 4. Non-Functional Requirements
 
 ### 4.1 Security and privacy
@@ -1478,6 +1480,10 @@ must grant no access. Closed tokens and cross-organization use must fail.
   -----------------------------------------------------------------------
 
 **AC-049 (FR-091):** In the actual frontend, a Platform Super Admin can copy one of ten prompts, submit a question, inspect all returned chunks in retriever order, and see the grounded answer or abstention. Backend tests verify role enforcement, exclusion of restricted synthetic and ordinary tenant documents, and cleanup of temporary records.
+
+Verification also covers Gemini generation on the configured backend, a clear error without a key, and Ollama routing for existing generation paths.
+
+For the synthetic Northflank portfolio deployment, use Gemini for question answering, conversations, the playground and benchmark generation. Use synthetic or public, non-sensitive content only. Store originals in a private Supabase Storage bucket shared by the API and Celery worker. Verify an upload reaches `indexed` and can be searched and answered through the deployed API. These choices apply to the portfolio deployment. Local development can use filesystem storage and local generation.
 
 ### 6.7 Operational and documentation readiness
 
