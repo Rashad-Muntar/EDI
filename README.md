@@ -37,6 +37,11 @@ A local-first, multi-tenant Enterprise Document Intelligence Platform built agai
    - FastAPI OpenAPI docs: `http://localhost:8000/docs`
    - Health probes: `http://localhost:8000/api/v1/health/live` and `/api/v1/health/ready`
 
+## Northflank Sandbox portfolio demo
+
+See the [Northflank deployment guide](docs/deploy-northflank.md) for the API and
+Celery worker with Supabase, Aiven Valkey, and Gemini.
+
 ## Oracle Cloud backend
 
 The Oracle deployment runs the existing Docker Compose stack on one ARM VM,

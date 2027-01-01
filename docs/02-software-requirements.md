@@ -1483,6 +1483,8 @@ must grant no access. Closed tokens and cross-organization use must fail.
 
 Verification also covers Gemini generation on the configured backend, a clear error without a key, and Ollama routing for existing generation paths.
 
+For the synthetic Northflank portfolio deployment, use Gemini for question answering, conversations, the playground and benchmark generation. Use synthetic or public, non-sensitive content only. Store originals in a private Supabase Storage bucket shared by the API and Celery worker. Verify an upload reaches `indexed` and can be searched and answered through the deployed API. These choices apply to the portfolio deployment. Local development can use filesystem storage and local generation.
+
 ### 6.7 Operational and documentation readiness
 
   -----------------------------------------------------------------------

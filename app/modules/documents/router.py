@@ -3,7 +3,6 @@ from __future__ import annotations
 import uuid
 from collections.abc import AsyncIterator
 from datetime import datetime
-from pathlib import Path
 from typing import Annotated, BinaryIO, Literal
 from urllib.parse import quote
 
@@ -15,7 +14,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect
 
 from app.core.config import Settings, get_settings
-from app.core.errors import AppError, DependencyUnavailableError, NotFoundError
+from app.core.errors import AppError, NotFoundError
 from app.db.session import get_db
 from app.modules.auth.deps import get_current_auth_context
 from app.modules.auth.service import AuthContext
@@ -30,7 +29,7 @@ from app.modules.documents.service import (
     open_document_download,
     upload_document,
 )
-from app.modules.documents.storage import LocalOriginalFileStorage
+from app.modules.documents.storage import original_storage
 
 router = APIRouter(prefix="/organizations/{org_id}/documents", tags=["Documents"])
 
@@ -68,14 +67,6 @@ class DocumentGrantListResponse(BaseModel):
     offset: int
 
 
-def _original_storage(settings: Settings) -> LocalOriginalFileStorage:
-    if settings.storage_backend != "local":
-        raise DependencyUnavailableError(
-            "Original-file storage is unavailable.", code="DOCUMENT_STORAGE_UNAVAILABLE"
-        )
-    return LocalOriginalFileStorage(Path(settings.local_storage_path))
-
-
 @router.post(
     "",
     status_code=status.HTTP_201_CREATED,
@@ -110,7 +101,7 @@ async def create_document(
             content_type=content_type,
             chunks=request.stream(),
             max_bytes=settings.max_upload_size_mb * 1024 * 1024,
-            storage=_original_storage(settings),
+            storage=original_storage(settings),
         )
     except ClientDisconnect as exc:
         raise AppError(
@@ -171,7 +162,7 @@ async def download_document(
     settings: Settings = Depends(get_settings),
 ) -> StreamingResponse:
     download = await open_document_download(
-        db, actor=actor, org_id=org_id, document_id=document_id, storage=_original_storage(settings)
+        db, actor=actor, org_id=org_id, document_id=document_id, storage=original_storage(settings)
     )
     filename = quote(download.filename, safe="")
     return StreamingResponse(
@@ -195,7 +186,7 @@ async def remove_document(
     settings: Settings = Depends(get_settings),
 ) -> Response:
     await delete_document(
-        db, actor=actor, org_id=org_id, document_id=document_id, storage=_original_storage(settings)
+        db, actor=actor, org_id=org_id, document_id=document_id, storage=original_storage(settings)
     )
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 

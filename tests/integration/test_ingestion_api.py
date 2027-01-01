@@ -13,6 +13,7 @@ from unittest.mock import Mock
 import httpx
 import pytest
 from kombu.exceptions import OperationalError
+from pydantic import HttpUrl, SecretStr
 from pypdf import PdfReader, PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject, NumberObject
 from sqlalchemy import select
@@ -24,7 +25,7 @@ from app.core.config import Settings
 from app.db.base import utcnow
 from app.db.models import AuditEvent, Document, DocumentChunk, ExtractedPage, ProcessingJob
 from app.modules.documents.models.validation import DOCX, PDF
-from app.modules.documents.storage import LocalOriginalFileStorage
+from app.modules.documents.storage import LocalOriginalFileStorage, SupabaseOriginalFileStorage
 from app.modules.ingestion import ocr
 from app.modules.ingestion.extraction import ExtractionError, PageText
 from app.modules.ingestion.indexing import INDEX_PROFILE, IndexingError, build_index
@@ -104,6 +105,47 @@ async def _upload(
     document_id = uuid.UUID(response.json()["id"])
     assert response.json() == {"id": str(document_id), "status": "uploaded"}
     return document_id
+
+
+async def test_shared_storage_upload_worker_and_download(
+    client, db_session, seed_data, test_settings, publisher, monkeypatch
+):
+    test_settings.storage_backend = "supabase"
+    test_settings.supabase_url = HttpUrl("https://portfolio.supabase.co")
+    test_settings.supabase_storage_bucket = "originals"
+    test_settings.supabase_secret_key = SecretStr("sb_secret_fixture")
+    monkeypatch.setattr("app.modules.ingestion.service.get_settings", lambda: test_settings)
+    objects = {}
+
+    def respond(request):
+        key = request.url.path.rsplit("/", 1)[-1]
+        assert request.headers["apikey"] == "sb_secret_fixture"
+        if request.method == "POST":
+            objects[key] = request.content
+            return httpx.Response(200, json={})
+        assert request.url.path.startswith("/storage/v1/object/authenticated/originals/")
+        return httpx.Response(200, content=objects[key])
+
+    transport = httpx.MockTransport(respond)
+    monkeypatch.setattr(
+        SupabaseOriginalFileStorage, "_client",
+        lambda adapter: httpx.AsyncClient(transport=transport, headers=adapter.headers),
+    )
+    org_id = _org_id(seed_data["org_a"])
+    owner = await _login(client, "emp@acme.example.com")
+    original = _text_pdf()
+    document_id = await _upload(client, org_id, owner, PDF, original)
+    await process_delivery(db_session, _delivery(publisher))
+    document = await db_session.get(Document, document_id)
+    assert document is not None and document.status == "indexed"
+    chunks = (
+        await db_session.scalars(select(DocumentChunk).order_by(DocumentChunk.position))
+    ).all()
+    assert [chunk.text for chunk in chunks] == ["First digital page", "Second digital page"]
+    downloaded = await client.get(
+        f"/api/v1/organizations/{org_id}/documents/{document_id}/download", headers=owner
+    )
+    assert downloaded.status_code == 200 and downloaded.content == original
 
 
 def _delivery(publisher: Mock) -> Delivery:

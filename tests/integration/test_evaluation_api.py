@@ -14,8 +14,8 @@ from app.core.errors import DependencyUnavailableError
 from app.db.models import Base, Document, User
 from app.modules.evaluation import runner, service
 from app.modules.evaluation.dataset import DOCUMENTS, QUESTIONS, STRATEGIES
-from app.modules.evaluation.gemini import GeminiPlaygroundModel
 from app.modules.evaluation.runner import BenchmarkModel, execute_comparison
+from app.modules.knowledge.gemini import GeminiAnswerModel
 from app.modules.knowledge.model import GenerationUsage
 from tests.integration.search_fixtures import add_indexed_document, login_headers
 
@@ -199,7 +199,7 @@ async def test_playground_returns_ranked_synthetic_evidence(
     async def select_evidence(_self, input_json):
         return await model.select_evidence(input_json)
 
-    monkeypatch.setattr(GeminiPlaygroundModel, "select_evidence", select_evidence)
+    monkeypatch.setattr(GeminiAnswerModel, "select_evidence", select_evidence)
     platform = await login_headers(client, "super@platform.example.com", password)
     examples = await client.get(url, headers=platform)
     prompts = examples.json()

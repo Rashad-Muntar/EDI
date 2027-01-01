@@ -78,6 +78,7 @@ Use currently approved dependencies and pinned versions in project configuration
 | Evaluation and logs | Existing lightweight evaluation mechanism, structured application logs, PostgreSQL where persistence is needed | Prefer simple implementation; Langfuse is an SRS alternative, not a requirement |
 | Tests | Existing Pytest/HTTPX setup; frontend test tools where already approved | Use current project conventions |
 | Deployment | Local development and Docker Compose | Baseline; deployment target remains subject to SRS Section 14 |
+| Portfolio deployment | Northflank Sandbox API and worker, Supabase PostgreSQL and private Storage, Aiven Valkey | Synthetic demo only, using Gemini generation and local embeddings |
 
 Do not invent model identifiers, vector dimensions, package versions, infrastructure requirements or benchmark results. Verify the actual configuration. Historical use of 384-dimensional embeddings and Ollama models is not permission to change the current model or dimension. Model or chunking comparisons required by the SRS are controlled evaluation runs, not additional production providers.
 
@@ -144,6 +145,8 @@ The authorized evaluation dashboard is listed in the BRD and SRS Section 9.1; FR
 The RAG playground (FR-091) executes one question through the existing hybrid retrieval and grounded answer services. Prepare the versioned synthetic chunk index offline using the approved embedding model. Load it in a rollback-only transaction for each request, scoped to an isolated synthetic reader and synthetic document IDs. Reuse the normal evidence limit and show every ranked hit from that bounded result. The playground does not create conversation or benchmark records.
 
 The playground sends the submitted question and authorized synthetic excerpts to Google Gemini over HTTPS and validates the model's selected evidence through the existing citation pipeline. Read `GEMINI_API_KEY` only in backend configuration. Route organization questions, conversation turns, and benchmark comparisons through the existing Ollama configuration.
+
+For the Northflank synthetic portfolio deployment, explicitly configure Gemini for these generation paths as well. Keep the normal authorization and citation checks. The API and worker access the same private Supabase bucket through the existing original-file storage interface using backend-only credentials. FastAPI remains the sole public backend entry point.
 
 ## 6. Data and security boundaries
 

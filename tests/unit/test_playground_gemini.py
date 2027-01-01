@@ -6,7 +6,7 @@ from pydantic import SecretStr
 
 from app.core.config import Settings
 from app.core.errors import DependencyUnavailableError
-from app.modules.evaluation import gemini
+from app.modules.knowledge import gemini
 from app.modules.knowledge.model import OllamaAnswerModel
 from app.modules.knowledge.router import get_answer_model
 
@@ -39,7 +39,7 @@ async def test_gemini_selects_only_validated_evidence(monkeypatch, body, expecte
     monkeypatch.setattr(
         gemini, "AsyncClient", lambda **_: httpx.AsyncClient(transport=httpx.MockTransport(respond))
     )
-    model = gemini.GeminiPlaygroundModel(SecretStr("synthetic-test-key"))
+    model = gemini.GeminiAnswerModel(SecretStr("synthetic-test-key"))
     assert await model.select_evidence(prompt) == expected
 
 
@@ -48,7 +48,7 @@ async def test_gemini_errors_hide_provider_details(monkeypatch):
         lambda request: httpx.Response(429, text="provider detail and synthetic-test-key")
     )
     monkeypatch.setattr(gemini, "AsyncClient", lambda **_: httpx.AsyncClient(transport=transport))
-    model = gemini.GeminiPlaygroundModel(SecretStr("synthetic-test-key"))
+    model = gemini.GeminiAnswerModel(SecretStr("synthetic-test-key"))
     with pytest.raises(DependencyUnavailableError) as exc:
         await model.select_evidence("{}")
     assert exc.value.code == "PLAYGROUND_GEMINI_UNAVAILABLE"
@@ -58,3 +58,10 @@ async def test_gemini_errors_hide_provider_details(monkeypatch):
 def test_regular_generation_still_uses_ollama_with_a_gemini_key():
     settings = Settings(gemini_api_key=SecretStr("synthetic-test-key"))
     assert isinstance(get_answer_model(settings), OllamaAnswerModel)
+
+
+def test_portfolio_generation_routes_to_gemini():
+    settings = Settings(
+        generation_provider="gemini", gemini_api_key=SecretStr("synthetic-test-key")
+    )
+    assert isinstance(get_answer_model(settings), gemini.GeminiAnswerModel)

@@ -1,11 +1,12 @@
 from __future__ import annotations
-
+from dotenv import load_dotenv
+import os
 from functools import lru_cache
 from typing import Literal
 
 from pydantic import Field, HttpUrl, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
-
+load_dotenv()
 EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 EMBEDDING_REVISION = "1110a243fdf4706b3f48f1d95db1a4f5529b4d41"
 EMBEDDING_DIMENSIONS = 384
@@ -29,7 +30,7 @@ class Settings(BaseSettings):
     api_v1_prefix: str = "/api/v1"
     log_level: str = "INFO"
 
-    cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
+    cors_origins: str = "*"
 
     database_url: str = "postgresql+asyncpg://edi:edi_dev_password_change_me@localhost:5432/edi"
     database_url_sync: str = (
@@ -58,7 +59,10 @@ class Settings(BaseSettings):
     invitation_smtp_password: SecretStr | None = None
     invitation_email_from: str = "invitations@edi.local"
 
-    storage_backend: Literal["local", "s3"] = "local"
+    storage_backend: Literal["local", "s3", "supabase"] = "local"
+    supabase_url: HttpUrl | None = None
+    supabase_storage_bucket: str | None = None
+    supabase_secret_key: SecretStr | None = None
     local_storage_path: str = "/data/storage"
     max_upload_size_mb: int = Field(default=25, ge=1, le=25)
 
@@ -70,6 +74,7 @@ class Settings(BaseSettings):
     ollama_base_url: str = "http://localhost:11434"
     ollama_model: Literal["llama3.2:3b"] = "llama3.2:3b"
     gemini_api_key: SecretStr | None = None
+    generation_provider: Literal["ollama", "gemini"] = "ollama"
 
     health_check_timeout_seconds: float = Field(default=2.0, gt=0.1, le=10.0)
 

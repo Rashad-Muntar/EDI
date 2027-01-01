@@ -5,17 +5,21 @@ from pydantic import SecretStr
 from pydantic import ValidationError as SchemaError
 
 from app.core.errors import DependencyUnavailableError
-from app.modules.knowledge.model import SYSTEM_PROMPT, EvidenceSelections
+from app.modules.knowledge.model import SYSTEM_PROMPT, EvidenceSelections, GenerationUsage
 
 MODEL = "gemini-3.5-flash-lite"
 GENERATE_URL = f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:generateContent"
 
 
-class GeminiPlaygroundModel:
+class GeminiAnswerModel:
+    model = MODEL
+
     def __init__(self, api_key: SecretStr) -> None:
         self.api_key = api_key
+        self.usage = GenerationUsage()
 
     async def select_evidence(self, input_json: str) -> list[int]:
+        self.usage = GenerationUsage()
         payload = {
             "systemInstruction": {"parts": [{"text": SYSTEM_PROMPT}]},
             "contents": [{"role": "user", "parts": [{"text": input_json}]}],
@@ -33,7 +37,13 @@ class GeminiPlaygroundModel:
                     json=payload,
                 )
                 response.raise_for_status()
-            candidates = response.json().get("candidates", [])
+            data = response.json()
+            usage = data.get("usageMetadata", {})
+            self.usage = GenerationUsage(
+                input_tokens=usage.get("promptTokenCount"),
+                output_tokens=usage.get("candidatesTokenCount"),
+            )
+            candidates = data.get("candidates", [])
             if not candidates or candidates[0].get("finishReason") != "STOP":
                 return []
             parts = candidates[0]["content"]["parts"]

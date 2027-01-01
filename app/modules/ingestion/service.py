@@ -15,14 +15,14 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
-from app.core.config import get_settings
+from app.core.config import Settings, get_settings
 from app.core.errors import ConflictError, ForbiddenError, NotFoundError
 from app.core.logging import JOB_CORRELATION_HEADER, get_logger, job_log_headers
 from app.db.base import utcnow
 from app.modules.audit.service import record_audit_event
 from app.modules.auth.service import AuthContext, ensure_utc
 from app.modules.documents.models.document import Document, DocumentStatus
-from app.modules.documents.storage import LocalOriginalFileStorage
+from app.modules.documents.storage import LocalOriginalFileStorage, original_storage
 from app.modules.ingestion.extraction import ExtractionError, PageText, extract_text
 from app.modules.ingestion.indexing import (
     INDEX_PROFILE,
@@ -414,7 +414,8 @@ async def _finish_job(
 
 
 async def process_delivery(
-    db: AsyncSession, delivery: Delivery, *, storage_path: Path
+    db: AsyncSession, delivery: Delivery, *, storage_path: Path | None = None,
+    settings: Settings | None = None,
 ) -> int | None:
     locked = await _lock_job(db, delivery.organization_id, delivery.job_id)
     if locked is None:
@@ -474,10 +475,13 @@ async def process_delivery(
         try:
             if key is None or media_type is None:
                 raise ExtractionError("INVALID_ORIGINAL")
-            storage = LocalOriginalFileStorage(storage_path)
+            settings = settings or get_settings()
+            storage = (
+                LocalOriginalFileStorage(storage_path) if storage_path is not None
+                else original_storage(settings)
+            )
             with await storage.open(key) as document_file:
                 pages = extract_text(document_file, media_type)
-            settings = get_settings()
             chunks = build_index(
                 pages,
                 provider=get_embedding_provider(),

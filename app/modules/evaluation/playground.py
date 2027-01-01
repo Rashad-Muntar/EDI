@@ -12,9 +12,9 @@ from app.core.errors import DependencyUnavailableError, ForbiddenError
 from app.modules.auth.service import AuthContext, build_auth_context
 from app.modules.evaluation.corpus import _index_documents, index_corpus
 from app.modules.evaluation.dataset import DATASET_DIGEST, DOCUMENTS, QUESTIONS, STRATEGIES
-from app.modules.evaluation.gemini import GeminiPlaygroundModel
 from app.modules.evaluation.service import evaluation_admin_is_active, require_evaluation_admin
 from app.modules.ingestion.indexing import INDEX_PROFILE, ChunkSource, IndexedChunk
+from app.modules.knowledge.gemini import GeminiAnswerModel
 from app.modules.knowledge.schemas import QuestionResponse
 from app.modules.knowledge.service import EVIDENCE_LIMIT, answer_from_hits
 from app.modules.organizations.models import OrganizationMembership
@@ -76,7 +76,7 @@ async def ask_playground(
             "Set GEMINI_API_KEY in the backend to run the RAG playground.",
             code="PLAYGROUND_GEMINI_NOT_CONFIGURED",
         )
-    model = GeminiPlaygroundModel(api_key)
+    model = GeminiAnswerModel(api_key)
     indexed = _read_index()
     reader_id = uuid.uuid4()
     size, overlap = STRATEGIES[STRATEGY]

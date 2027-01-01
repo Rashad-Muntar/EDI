@@ -25,6 +25,7 @@ from app.modules.evaluation.dataset import (
     STRATEGIES,
 )
 from app.modules.evaluation.models import EvaluationResult, EvaluationRun
+from app.modules.knowledge.gemini import MODEL as GEMINI_MODEL
 from app.modules.knowledge.model import SYSTEM_PROMPT
 from app.modules.organizations.models import Organization
 from app.modules.users.models import User
@@ -69,6 +70,13 @@ def effective_state(run: EvaluationRun) -> tuple[str, str | None]:
 
 
 def _configuration(cutoffs: list[int]) -> dict[str, Any]:
+    settings = get_settings()
+    uses_gemini = settings.generation_provider == "gemini"
+    generation = (
+        {"model": GEMINI_MODEL, "provider": "gemini", "max_output_tokens": 1024}
+        if uses_gemini else
+        {"model": settings.ollama_model, "temperature": 0, "num_ctx": 8192, "num_predict": 80}
+    )
     return {
         "dataset_digest": DATASET_DIGEST,
         "document_count": len(DOCUMENTS),
@@ -87,13 +95,11 @@ def _configuration(cutoffs: list[int]) -> dict[str, Any]:
             "device": "cpu",
         },
         "generation": {
-            "model": get_settings().ollama_model,
-            "temperature": 0,
-            "num_ctx": 8192,
-            "num_predict": 80,
+            **generation,
             "prompt_digest": sha256(SYSTEM_PROMPT.encode()).hexdigest(),
         },
-        "cost_method": COST_METHOD,
+        "cost_method": "Gemini billing is not reported by the generation API." if uses_gemini
+        else COST_METHOD,
         "scoring": "Exact labeled answer points and verification of every cited source range",
     }
 

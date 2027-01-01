@@ -27,6 +27,7 @@ from app.modules.evaluation.dataset import (
 from app.modules.evaluation.metrics import score_case
 from app.modules.evaluation.models import EvaluationResult, EvaluationRun
 from app.modules.evaluation.service import evaluation_admin_is_active, organization_runs
+from app.modules.knowledge.gemini import GeminiAnswerModel
 from app.modules.knowledge.model import GenerationUsage, OllamaAnswerModel
 from app.modules.knowledge.service import EVIDENCE_LIMIT, answer_from_hits
 from app.modules.organizations.models import OrganizationMembership
@@ -76,6 +77,14 @@ class BenchmarkModel(OllamaAnswerModel):
         return {}
 
 
+class GeminiBenchmarkModel(GeminiAnswerModel):
+    async def describe(self) -> dict[str, Any]:
+        return {"model": self.model, "provider": "gemini"}
+
+    async def loaded_memory(self) -> dict[str, Any]:
+        return {}
+
+
 async def _finish(
     db: AsyncSession, org_id: uuid.UUID, run_id: uuid.UUID, failure: str | None = None
 ) -> None:
@@ -97,7 +106,7 @@ async def execute_comparison(
     *,
     org_id: uuid.UUID,
     run_id: uuid.UUID,
-    model: BenchmarkModel,
+    model: BenchmarkModel | GeminiBenchmarkModel,
 ) -> None:
     claimed = await db.scalar(
         update(EvaluationRun)
@@ -118,6 +127,7 @@ async def execute_comparison(
         if (
             run.config_version != CONFIG_VERSION
             or run.configuration["dataset_digest"] != DATASET_DIGEST
+            or run.configuration["generation"]["model"] != model.model
         ):
             await _finish(db, org_id, run_id, "EVALUATION_VERSION_CHANGED")
             return
@@ -226,7 +236,9 @@ async def execute_comparison(
                                     "retrieval_ms": (retrieved_at - started) * 1000,
                                     "answer_stage_ms": (perf_counter() - retrieved_at) * 1000,
                                     "runner_cpu_ms": (process_time() - cpu_started) * 1000,
-                                    "provider_cost_usd": 0.0,
+                                    "provider_cost_usd": (
+                                        None if isinstance(model, GeminiBenchmarkModel) else 0.0
+                                    ),
                                     "retrieved": [
                                         {
                                             "document": labels.get(hit.document_id),

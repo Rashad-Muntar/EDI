@@ -221,6 +221,7 @@ action in the user interface is not an access-control mechanism.
 -   Background processing and retry handling.
 -   Evaluation dataset, benchmark runner, and evaluation dashboard.
 -   Platform Super Admin playground for testing RAG against the synthetic evaluation corpus using Google Gemini when configured.
+-   A Northflank Sandbox portfolio deployment using synthetic documents and prompts, Supabase PostgreSQL and private Storage, Aiven Valkey, and Gemini generation.
 -   Automated tests, logging, deployment documentation, and a recorded
     demonstration.
 

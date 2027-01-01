@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import uuid
-from pathlib import Path
 
 from celery import Celery, Task, signals
 from sqlalchemy.exc import SQLAlchemyError
@@ -69,9 +68,7 @@ def process_document(
     async def run() -> int | None:
         try:
             async with get_session_factory()() as session:
-                return await process_delivery(
-                    session, delivery, storage_path=Path(get_settings().local_storage_path)
-                )
+                return await process_delivery(session, delivery, settings=get_settings())
         finally:
             await dispose_engine()
 
@@ -93,7 +90,19 @@ def process_document(
 
 @celery_app.task(name=EVALUATION_TASK, bind=True, ignore_result=True)
 def run_evaluation(task: Task, organization_id: str, run_id: str) -> None:
-    from app.modules.evaluation.runner import BenchmarkModel, execute_comparison
+    from app.modules.evaluation.runner import (
+        BenchmarkModel,
+        GeminiBenchmarkModel,
+        execute_comparison,
+    )
+
+    model: BenchmarkModel | GeminiBenchmarkModel
+    if settings.generation_provider == "gemini":
+        if not settings.gemini_api_key or not settings.gemini_api_key.get_secret_value().strip():
+            raise RuntimeError("Set GEMINI_API_KEY for the Gemini evaluation worker.")
+        model = GeminiBenchmarkModel(settings.gemini_api_key)
+    else:
+        model = BenchmarkModel(settings.ollama_base_url, settings.ollama_model)
 
     async def run() -> None:
         try:
@@ -103,7 +112,7 @@ def run_evaluation(task: Task, organization_id: str, run_id: str) -> None:
                     get_engine(),
                     org_id=uuid.UUID(organization_id),
                     run_id=uuid.UUID(run_id),
-                    model=BenchmarkModel(settings.ollama_base_url, settings.ollama_model),
+                    model=model,
                 )
         finally:
             await dispose_engine()
