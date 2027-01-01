@@ -5,16 +5,16 @@ import json
 import uuid
 from pathlib import Path
 
-from pydantic import BaseModel
+from pydantic import BaseModel, SecretStr
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import DependencyUnavailableError, ForbiddenError
 from app.modules.auth.service import AuthContext, build_auth_context
 from app.modules.evaluation.corpus import _index_documents, index_corpus
 from app.modules.evaluation.dataset import DATASET_DIGEST, DOCUMENTS, QUESTIONS, STRATEGIES
+from app.modules.evaluation.gemini import GeminiPlaygroundModel
 from app.modules.evaluation.service import evaluation_admin_is_active, require_evaluation_admin
 from app.modules.ingestion.indexing import INDEX_PROFILE, ChunkSource, IndexedChunk
-from app.modules.knowledge.model import AnswerModel
 from app.modules.knowledge.schemas import QuestionResponse
 from app.modules.knowledge.service import EVIDENCE_LIMIT, answer_from_hits
 from app.modules.organizations.models import OrganizationMembership
@@ -67,9 +67,16 @@ def _read_index() -> list[list[IndexedChunk]]:
 
 
 async def ask_playground(
-    db: AsyncSession, *, actor: AuthContext, org_id: uuid.UUID, question: str, model: AnswerModel
+    db: AsyncSession, *, actor: AuthContext, org_id: uuid.UUID, question: str,
+    api_key: SecretStr | None,
 ) -> PlaygroundResult:
     await require_evaluation_admin(db, actor, org_id)
+    if api_key is None or not api_key.get_secret_value().strip():
+        raise DependencyUnavailableError(
+            "Set GEMINI_API_KEY in the backend to run the RAG playground.",
+            code="PLAYGROUND_GEMINI_NOT_CONFIGURED",
+        )
+    model = GeminiPlaygroundModel(api_key)
     indexed = _read_index()
     reader_id = uuid.uuid4()
     size, overlap = STRATEGIES[STRATEGY]

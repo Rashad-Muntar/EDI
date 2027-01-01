@@ -6,6 +6,7 @@ import uuid
 from collections.abc import AsyncGenerator
 
 import pytest
+from pydantic import SecretStr
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
@@ -13,8 +14,9 @@ from app.core.errors import DependencyUnavailableError
 from app.db.models import Base, Document, User
 from app.modules.evaluation import runner, service
 from app.modules.evaluation.dataset import DOCUMENTS, QUESTIONS, STRATEGIES
+from app.modules.evaluation.gemini import GeminiPlaygroundModel
 from app.modules.evaluation.runner import BenchmarkModel, execute_comparison
-from app.modules.knowledge.model import GenerationUsage, OllamaAnswerModel
+from app.modules.knowledge.model import GenerationUsage
 from tests.integration.search_fixtures import add_indexed_document, login_headers
 
 
@@ -183,7 +185,7 @@ async def test_repeatability_metrics_and_admin_boundary(
 
 
 async def test_playground_returns_ranked_synthetic_evidence(
-    client, db_session, seed_data, monkeypatch
+    client, db_session, seed_data, test_settings, monkeypatch
 ):
     org = seed_data["org_a"].id
     password = seed_data["password"]
@@ -197,7 +199,7 @@ async def test_playground_returns_ranked_synthetic_evidence(
     async def select_evidence(_self, input_json):
         return await model.select_evidence(input_json)
 
-    monkeypatch.setattr(OllamaAnswerModel, "select_evidence", select_evidence)
+    monkeypatch.setattr(GeminiPlaygroundModel, "select_evidence", select_evidence)
     platform = await login_headers(client, "super@platform.example.com", password)
     examples = await client.get(url, headers=platform)
     prompts = examples.json()
@@ -209,6 +211,12 @@ async def test_playground_returns_ranked_synthetic_evidence(
         assert (await client.post(url, json=question, headers=headers)).status_code == 403
     assert (await client.post(url, json=question)).status_code == 401
     assert (await client.post(url, json={"question": " "}, headers=platform)).status_code == 422
+
+    test_settings.gemini_api_key = None
+    missing = await client.post(url, json=question, headers=platform)
+    assert missing.status_code == 503
+    assert missing.json()["error"]["code"] == "PLAYGROUND_GEMINI_NOT_CONFIGURED"
+    test_settings.gemini_api_key = SecretStr("synthetic-test-key")
 
     answered = await client.post(url, json=question, headers=platform)
     assert answered.status_code == 200, answered.text
