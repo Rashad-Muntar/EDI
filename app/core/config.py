@@ -53,6 +53,9 @@ class Settings(BaseSettings):
     invitation_frontend_url: HttpUrl = HttpUrl("http://localhost:5173")
     invitation_smtp_host: str = "127.0.0.1"
     invitation_smtp_port: int = Field(default=1025, ge=1, le=65535)
+    invitation_smtp_starttls: bool = False
+    invitation_smtp_username: str | None = None
+    invitation_smtp_password: SecretStr | None = None
     invitation_email_from: str = "invitations@edi.local"
 
     storage_backend: Literal["local", "s3"] = "local"
