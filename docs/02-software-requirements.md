@@ -1683,6 +1683,7 @@ database design.
 
 The React and TypeScript application built with Vite and shadcn/ui shall provide the following:
 
+-   A public EDI landing page at / that introduces document ingestion, search, cited answers, and access controls. Its Sign in action opens the existing authentication flow. Light and dark modes share the application theme preference and apply to all page content and controls.
 -   Authentication screens.
 -   Organization and user administration.
 -   Document upload and document library.
