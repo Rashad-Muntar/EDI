@@ -1681,7 +1681,7 @@ database design.
 
 ### 9.1 User interface
 
-The vanilla TypeScript application built with Vite shall provide the following:
+The React and TypeScript application built with Vite and shadcn/ui shall provide the following:
 
 -   Authentication screens.
 -   Organization and user administration.
@@ -1773,8 +1773,8 @@ requirement to use every tool regardless of fit.
   -----------------------------------------------------------------------
   Capability              Recommended choice      Reason / trade-off
   ----------------------- ----------------------- -----------------------
-  Frontend                Vanilla TypeScript +    Mature ecosystem and no
-                          Vite                    license fee
+  Frontend                React + TypeScript +   Mature ecosystem and no
+                          Vite + shadcn/ui       license fee
 
   Backend                 Python + FastAPI        Strong Python AI
                                                   ecosystem and automatic
