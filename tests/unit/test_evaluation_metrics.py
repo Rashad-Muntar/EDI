@@ -102,3 +102,11 @@ def test_summary_reports_null_for_missing_metrics_and_nearest_rank_p95():
     summary = summarize(cases, [1])
     assert summary["p50_latency_ms"] == 10.5 and summary["p95_latency_ms"] == 19
     assert summary["input_tokens"] == 10.5 and summary["output_tokens"] is None
+    cases[0].update(retrieval_ms=0.0, query_embedding_ms=0.0)
+    cases[1].update(retrieval_ms=2.0, query_embedding_ms=1.0, generation_ms=3.0)
+    summary = summarize(cases, [1])
+    assert summary["p50_retrieval_ms"] == 1.0
+    assert summary["p95_retrieval_ms"] == 2.0
+    assert summary["p50_query_embedding_ms"] == 0.5
+    assert summary["p95_generation_ms"] == 3.0
+    assert summary["p95_evidence_preparation_ms"] is None

@@ -134,11 +134,15 @@ async def answer_from_hits(
     question: str,
     model: AnswerModel,
     hits: list[SearchHit],
+    timings: dict[str, float] | None = None,
 ) -> GroundedAnswer:
     if not hits:
         return GroundedAnswer(insufficient_evidence())
 
+    evidence_started = perf_counter()
     input_json, candidates, evidence = _model_evidence(question, hits)
+    if timings is not None:
+        timings["evidence_preparation_ms"] = (perf_counter() - evidence_started) * 1000
     if not evidence:
         return GroundedAnswer(insufficient_evidence())
 
@@ -150,9 +154,12 @@ async def answer_from_hits(
         selections = await model.select_evidence(input_json)
         generated = True
     finally:
+        duration_ms = (perf_counter() - started) * 1000
+        if timings is not None:
+            timings["generation_ms"] = duration_ms
         logger.info(
             "question_generation",
-            duration_ms=round((perf_counter() - started) * 1000, 2),
+            duration_ms=round(duration_ms, 2),
             outcome="succeeded" if generated else "failed",
         )
     if not selections or any(not 1 <= selected <= len(candidates) for selected in selections):

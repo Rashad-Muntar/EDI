@@ -93,7 +93,19 @@ def summarize(results: list[dict[str, Any]], cutoffs: list[int]) -> dict[str, An
         available = [case[key] for case in results if case[key] is not None]
         return mean(available) if available else None
 
-    latency = sorted(case["latency_ms"] for case in results)
+    timings = {}
+    for key in (
+        "latency_ms",
+        "retrieval_ms",
+        "query_embedding_ms",
+        "retrieval_database_ms",
+        "answer_stage_ms",
+        "evidence_preparation_ms",
+        "generation_ms",
+    ):
+        samples = sorted(value for case in results if (value := case.get(key)) is not None)
+        timings[f"p50_{key}"] = median(samples) if samples else None
+        timings[f"p95_{key}"] = samples[ceil(0.95 * len(samples)) - 1] if samples else None
     retrieval = {}
     for k in cutoffs:
         scores = [case["retrieval"][str(k)] for case in results if str(k) in case["retrieval"]]
@@ -118,6 +130,5 @@ def summarize(results: list[dict[str, Any]], cutoffs: list[int]) -> dict[str, An
                 "provider_cost_usd",
             )
         },
-        "p50_latency_ms": median(latency) if latency else None,
-        "p95_latency_ms": latency[ceil(0.95 * len(latency)) - 1] if latency else None,
+        **timings,
     }

@@ -163,9 +163,20 @@ async def test_repeatability_metrics_and_admin_boundary(
             < report["configuration"]["strategies"]["96-16"]["indexed_chunks"]
         )
         assert report["summaries"]["192-32"]["p95_latency_ms"] >= 0
+        assert report["summaries"]["192-32"]["p95_retrieval_ms"] >= 0
+        assert report["summaries"]["192-32"]["p95_generation_ms"] >= 0
+        assert report["configuration"]["runner"]["question_concurrency"] == 1
         assert all(case["result"]["authorization_ok"] for case in report["cases"])
         for case in report["cases"]:
             assert case["result"]["input_tokens"] == 20
+            result = case["result"]
+            assert result["retrieval_ms"] >= result["query_embedding_ms"] >= 0
+            assert result["retrieval_ms"] >= result["retrieval_database_ms"] >= 0
+            assert result["answer_stage_ms"] >= result["evidence_preparation_ms"] >= 0
+            assert result["answer_stage_ms"] >= result["generation_ms"] >= 0
+            assert result["latency_ms"] == pytest.approx(
+                result["retrieval_ms"] + result["answer_stage_ms"]
+            )
             assert case["result"]["provider_cost_usd"] == 0
             if case["question_id"] == "yew-1":
                 assert case["result"]["abstained"]

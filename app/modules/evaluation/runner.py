@@ -142,6 +142,9 @@ async def execute_comparison(
             "platform": platform.platform(),
             "logical_cpus": os.cpu_count(),
             "python": platform.python_version(),
+            "question_concurrency": 1,
+            "warmup_questions": 0,
+            "timing_method": "Wall-clock time per question, excluding corpus indexing and scoring.",
         }
         await db.execute(
             update(EvaluationRun)
@@ -197,12 +200,14 @@ async def execute_comparison(
                                 raise ForbiddenError(code="SUPER_ADMIN_REQUIRED")
                             await db.rollback()
                             started, cpu_started = perf_counter(), process_time()
+                            timings: dict[str, float] = {}
                             try:
                                 hits = await search_documents(
                                     corpus_db,
                                     actor=actor,
                                     org_id=org_id,
                                     document_ids=allowed,
+                                    timings=timings,
                                     request=SearchRequest(
                                         query=question.question, limit=EVIDENCE_LIMIT
                                     ),
@@ -222,7 +227,9 @@ async def execute_comparison(
                                     question=question.question,
                                     model=model,
                                     hits=hits,
+                                    timings=timings,
                                 )
+                                answered_at, cpu_finished = perf_counter(), process_time()
                                 result = {
                                     **score_case(
                                         question,
@@ -232,10 +239,11 @@ async def execute_comparison(
                                         configuration["cutoffs"],
                                     ),
                                     **asdict(model.usage),
-                                    "latency_ms": (perf_counter() - started) * 1000,
+                                    **timings,
+                                    "latency_ms": (answered_at - started) * 1000,
                                     "retrieval_ms": (retrieved_at - started) * 1000,
-                                    "answer_stage_ms": (perf_counter() - retrieved_at) * 1000,
-                                    "runner_cpu_ms": (process_time() - cpu_started) * 1000,
+                                    "answer_stage_ms": (answered_at - retrieved_at) * 1000,
+                                    "runner_cpu_ms": (cpu_finished - cpu_started) * 1000,
                                     "provider_cost_usd": (
                                         None if isinstance(model, GeminiBenchmarkModel) else 0.0
                                     ),
@@ -264,6 +272,7 @@ async def execute_comparison(
                             except AppError as exc:
                                 case_status = "failed"
                                 result = {
+                                    **timings,
                                     "failure_code": exc.code,
                                     "latency_ms": (perf_counter() - started) * 1000,
                                 }

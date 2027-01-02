@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
+from time import perf_counter
 from typing import Any
 
 from sqlalchemy import (
@@ -173,6 +174,7 @@ async def search_documents(
     org_id: uuid.UUID,
     request: SearchRequest,
     document_ids: frozenset[uuid.UUID] | None = None,
+    timings: dict[str, float] | None = None,
 ) -> list[SearchHit]:
     scope = document_content_scope(actor, org_id)
     if "\x00" in request.query:
@@ -183,10 +185,17 @@ async def search_documents(
         if request.mode != "keyword":
             # Release the auth transaction while CPU inference runs off the event loop.
             await db.rollback()
+            embedding_started = perf_counter()
             vector = await run_in_threadpool(embed_search_query, request.query)
+            if timings is not None:
+                timings["query_embedding_ms"] = (perf_counter() - embedding_started) * 1000
+        database_started = perf_counter()
+        if vector is not None:
             # Let pgvector continue scanning when the ACL excludes nearer candidates.
             await db.execute(text("SET LOCAL hnsw.iterative_scan = strict_order"))
         rows = await db.execute(_search_statement(scope, org_id, request, vector, document_ids))
+        if timings is not None:
+            timings["retrieval_database_ms"] = (perf_counter() - database_started) * 1000
     except IndexingError as exc:
         if exc.code == "EMBEDDING_INPUT_LIMIT":
             raise ValidationError("Search query exceeds the embedding token limit.") from None
